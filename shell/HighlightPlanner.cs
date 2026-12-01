@@ -48,6 +48,7 @@ internal sealed class HighlightOptions
 internal static class HighlightPlanner
 {
     private static readonly string[] Names = { "", "", "Double Kill", "Triple Kill", "Overkill", "Killtacular", "Killtrocity", "Killimanjaro", "Killtastrophe", "Killpocalypse", "Killionaire" };
+    private const int LateMedalTicks = 10;
     public static List<HighlightClip> Plan(FilmIndex index, HighlightOptions options, List<string>? warnings = null)
     {
         options.Validate(); bool halo3 = index.Title == "halo3"; var clips = new List<HighlightClip>(); var chain = new List<FilmEvent>(); FilmEvent? award = null;
@@ -65,8 +66,31 @@ internal static class HighlightPlanner
             }
             chain.Clear(); award = null;
         }
-        foreach (var group in index.Events.GroupBy(e => (e.Segment, e.Update)))
+        // Halo 3 game-event IDs that name a player pair but are neither a kill
+        // nor a death: 57 is an assist (the victim's actual kill is credited to
+        // someone else on the same update) and 56 is a companion incident that
+        // some variants emit alongside each recorder kill with the recorder as
+        // its effect. Treating 56 as a death broke every chain in such films.
+        bool Halo3Companion(FilmEvent e) => halo3 && e.EventId is 56 or 57;
+        bool Kill(FilmEvent e) => e.Category == 0 && (halo3 || e.EventId == 0) && !Halo3Companion(e) && e.Recorder && !e.RecorderDied && e.CauseId.Length > 0 && (!halo3 || e.EffectSlot >= 0);
+        bool Medal(FilmEvent e) => e.Category == 1 && e.Recorder && e.EventId is >= 2 and <= 10;
+        var groups = index.Events.GroupBy(e => (e.Segment, e.Update)).Select(g => g.ToList()).ToList();
+        // The later titles can record a multikill incident an update or two
+        // after the kill that earned it. Pair such a lone medal with the
+        // nearest preceding recorder kill that has no medal of its own.
+        for (int i = 1; !halo3 && i < groups.Count; i++)
         {
+            if (!groups[i].Any(Medal) || groups[i].Any(Kill)) continue;
+            for (int j = i - 1; j >= 0 && groups[j][0].Segment == groups[i][0].Segment && groups[i][0].Update - groups[j][0].Update <= LateMedalTicks; j--)
+            {
+                if (!groups[j].Any(Kill)) continue;
+                if (!groups[j].Any(Medal)) { groups[j].AddRange(groups[i].Where(Medal)); groups[i].RemoveAll(Medal); }
+                break;
+            }
+        }
+        foreach (var group in groups)
+        {
+            if (group.Count == 0) continue;
             var first = group.First();
             // Newer titles carry the engine's awarded incident progression.
             // A kill without the next medal already ends a chain below; do not
@@ -75,11 +99,11 @@ internal static class HighlightPlanner
             // Halo 3 stores a raw game-event ID here (weapon/incident-specific),
             // rather than the normalized kill ID used by later titles. Only
             // count recorder-caused events with a concrete victim slot.
-            var kills = group.Where(e => e.Category == 0 && (halo3 || e.EventId == 0) && e.Recorder && !e.RecorderDied && e.CauseId.Length > 0 && (!halo3 || e.EffectSlot >= 0)).ToList();
+            var kills = group.Where(Kill).ToList();
             if (kills.Count > 0)
             {
                 if (chain.Count > 0 && chain[0].CauseId != kills[0].CauseId) Finish();
-                var medals = group.Where(e => e.Category == 1 && e.Recorder && e.EventId is >= 2 and <= 10).ToArray();
+                var medals = group.Where(Medal).ToArray();
                 var highest = medals.OrderByDescending(e => e.EventId).FirstOrDefault();
                 if (highest == null) { Finish(); chain.AddRange(kills); }
                 else
@@ -93,7 +117,7 @@ internal static class HighlightPlanner
                     else { chain.AddRange(kills); award = highest; }
                 }
             }
-            if (group.Any(e => e.Category == 0 && (halo3 || e.EventId is 0 or 1) && e.RecorderDied)) Finish();
+            if (group.Any(e => e.Category == 0 && (halo3 || e.EventId is 0 or 1) && !Halo3Companion(e) && e.RecorderDied)) Finish();
         }
         Finish();
         return options.Selection == "first-per-film" ? clips.Take(1).ToList() : clips;

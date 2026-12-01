@@ -61,6 +61,8 @@ internal sealed class Preferences
     public bool BackgroundRecording { get; set; }
     public int FovDegrees { get; set; } = 91;
     public string BatchOutputRoot { get; set; } = Path.Combine(MCCTheaterCapture.BackgroundRecording.DownloadsFolder(),"Theater Exports");
+    // Folder that receives automatic clips. Empty = "Automatic clips" inside the export folder.
+    public string AutoClipFolder { get; set; } = "";
 }
 
 internal sealed record Recording(string Id, string Name, string Map, long Bytes, string Modified, bool CanDecode,
@@ -309,9 +311,9 @@ internal sealed partial class ViewerWindow : Window
             id=request.GetProperty("id").GetInt32(); object? result=null;
             switch(request.GetProperty("type").GetString())
             {
-                case "monitor-settings": case "monitor-export": case "monitor-cancel": case "monitor-folder": case "monitor-archive": case "monitor-retry-scan": case "monitor-dismiss": case "monitor-open-clip":
+                case "monitor-settings": case "monitor-export": case "monitor-cancel": case "monitor-folder": case "monitor-archive": case "monitor-retry-scan": case "monitor-dismiss": case "monitor-clear": case "monitor-open-clip":
                     result=await MonitoringMessage(request);break;
-                case "autoclips-list": case "autoclips-folder": case "autoclips-open": case "autoclips-watch": case "autoclips-reveal": case "autoclips-rename": case "autoclips-delete":
+                case "autoclips-list": case "autoclips-folder": case "autoclips-pick-folder": case "autoclips-open": case "autoclips-watch": case "autoclips-reveal": case "autoclips-rename": case "autoclips-delete":
                     result=await AutoClipMessage(request);break;
                 case "highlights-state": case "highlights-scan": case "highlights-cancel-scan": case "highlights-start": case "highlights-save": case "highlights-retry": case "highlights-cancel": case "highlights-load": case "highlights-open-folder": case "highlights-open-clip":
                     result=await HighlightMessage(request);break;

@@ -23,6 +23,14 @@ The pinned runtime download and SHA-256 are recorded in `deps/WebView2Fixed/mani
 
 Packaging creates `MCCTheaterCapture.zip` and `FFmpeg-source.zip` in a new folder under `dist/releases/`. Distribute both downloads together; only the application ZIP is needed at runtime. Required notices are retained. Use `-DotNetPath` to select the SDK for publishing; `-Build` also requires `dotnet` on PATH.
 
+## Single executable
+
+```powershell
+.\build-single.ps1
+```
+
+This writes one self-contained `MCCTheaterCapture.exe` (about 365 MB) and `FFmpeg-source.zip` to `dist/MCCTheaterCapture-single/`. .NET, the Fixed Version WebView2 runtime, FFmpeg, the native host and notices are all inside the executable; it takes the same `-WebView2Runtime` argument as `package.ps1`. On first launch the contents are extracted to `%TEMP%\.net\MCCTheaterCapture\` (about 800 MB), and user data lives in `%LOCALAPPDATA%\MCCTheaterCapture\UserData` rather than beside the executable. Distribute `FFmpeg-source.zip` alongside it as a separate download.
+
 FFmpeg rebuild instructions, source identities, and configuration are in `deps/FFmpeg/`. The matching source archives are retained for reproducible source bundles.
 
 Only the standard app and required build inputs are shared. Local data and generated output are excluded by `.gitignore`.

@@ -57,6 +57,15 @@ bool installed=false,installedFrameStep=false;
 std::atomic<bool> stepping{false},credit{false};
 std::atomic<uint64_t> steps{0};
 std::atomic<int> allowedBudget{0};
+// Forward warm-up for ranged captures: the timer reports ten ticks per frame and both
+// budget paths are bounded by the ticks remaining, so the film cursor stops exactly on
+// the target. The last settleTicks render one frame per tick, as ordinary playback does,
+// so exposure and other per-view history match a capture that began at tick zero.
+std::atomic<bool> warming{false};
+std::atomic<int32_t> warmTarget{0},warmSettle{600},warmHead{0};
+bool rangedHooks=false;
+// Read by the ranged budget bridge on the game thread, after the timer hook sets it.
+int32_t budgetCeiling=std::numeric_limits<int32_t>::max();
 DWORD originalPacing=0;
 DWORD* framePacing=nullptr;
 using FrameTime=float(*)();
@@ -152,10 +161,17 @@ bool Metadata(HMODULE module,const char* title,void(*logger)(const char*,const c
     selected=descriptor;selectedModule=module;
     if(logger)logger("native_title_timing_metadata",descriptor->title);return true;
 }
+int32_t Cursor(){return *reinterpret_cast<const int32_t*>(reinterpret_cast<const BYTE*>(selectedModule)+selected->cursor);}
 float ExportFrameTime() {
     const float native=realFrameTime();
     if(elapsedDiagnostics)ObserveElapsed(native);
+    if(warming.load()){
+        const int32_t remaining=std::max(0,warmTarget.load()-Cursor());
+        budgetCeiling=remaining;
+        return remaining<=0?0.0f:remaining<=warmSettle.load()||Cursor()<warmHead.load()?1.0f/60.0f:1.0f/6.0f;
+    }
     if(!stepping){
+        budgetCeiling=std::numeric_limits<int32_t>::max();
         if(normalWallClock&&wallCaptureEnabled.load(std::memory_order_acquire)){
             const auto epoch=wallCaptureEpoch.load(std::memory_order_acquire);
             if(captureWallEpoch!=epoch){captureWallClock={};captureWallEpoch=epoch;}
@@ -170,13 +186,15 @@ float ExportFrameTime() {
         }
         return native;
     }
-    const bool advance=credit.exchange(false);allowedBudget=advance?1:0;
+    const bool advance=credit.exchange(false);allowedBudget=advance?1:0;budgetCeiling=advance?1:0;
     if(advance)++steps;
     return advance?1.0f/60.0f:0.0f;
 }
 void ExportQueueBudget(float seconds,int maximum,int* ticks,bool* limited) {
     realQueueBudget(seconds,maximum,ticks,limited);
-    if(stepping&&ticks)*ticks=std::min(*ticks,allowedBudget.load());
+    if(!ticks)return;
+    if(warming.load())*ticks=std::min(*ticks,budgetCeiling);
+    else if(stepping)*ticks=std::min(*ticks,allowedBudget.load());
 }
 struct Patch {BYTE* site;std::vector<BYTE> original,replacement;};
 std::vector<Patch> installedPatches;
@@ -199,10 +217,10 @@ bool Relative(BYTE* site,BYTE* target,BYTE opcode,size_t length,std::vector<BYTE
 bool InitializeTitlePlaybackMetadata(HMODULE module,const char* title,void(*logger)(const char*,const char*)) {
     std::lock_guard<std::mutex> lock(initialization);return Metadata(module,title,logger);
 }
-bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger)(const char*,const char*),bool frameStepped) {
+bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger)(const char*,const char*),bool frameStepped,bool ranged) {
     std::lock_guard<std::mutex> lock(initialization);
     if(installed){
-        if(selectedModule!=module||!selected||!title||std::strcmp(title,selected->title)||installedFrameStep!=frameStepped)
+        if(selectedModule!=module||!selected||!title||std::strcmp(title,selected->title)||installedFrameStep!=(frameStepped||ranged)||rangedHooks!=ranged)
             return Fail(logger,"Timing adapter mode/module changed after installation");
         for(const auto& patch:installedPatches){std::vector<BYTE> observed(patch.replacement.size());if(!Read(patch.site,observed.data(),observed.size())||observed!=patch.replacement)
             return Fail(logger,"Previously installed title timing adapter changed");}
@@ -223,7 +241,7 @@ bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger
     auto add=[&](size_t rva,const std::vector<BYTE>& replacement){Patch p{base+rva,{},replacement};p.original.resize(replacement.size());Read(p.site,p.original.data(),p.original.size());patches.push_back(std::move(p));};
     add(d.ceilingContext+d.ceilingOffset,std::vector<BYTE>(d.ceilingLength,0x90));
     BYTE* bridge=nullptr;
-    if(frameStepped||elapsedDiagnostics||normalWallClock) {
+    if(frameStepped||ranged||elapsedDiagnostics||normalWallClock) {
         const auto origin=reinterpret_cast<uintptr_t>(base+d.timerCall)&~uintptr_t(65535);
         for(uintptr_t distance=65536;distance<0x70000000&&!bridge;distance+=65536)for(const auto address:{origin+distance,origin>distance?origin-distance:uintptr_t(0)}){
             if(address)bridge=static_cast<BYTE*>(VirtualAlloc(reinterpret_cast<void*>(address),4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));if(bridge)break;
@@ -236,7 +254,12 @@ bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger
         // throughout this native calculation until its epilogue. Preserve eax,
         // which holds the native rounded tick count on Reach's normal branch.
         constexpr BYTE begin[]{0x45,0x33,0xDB,0x0F,0x57,0xC0,0x44,0x0F,0x2F,0xC8,0x41,0x0F,0x97,0xC3};
-        std::memcpy(budget,begin,sizeof(begin));at+=sizeof(begin);
+        if(ranged){
+            // r11d = budgetCeiling: one or zero while frame-stepping, the ticks left
+            // while warming, unbounded during ordinary playback.
+            const BYTE load[]{0x49,0xBB};const auto ceiling=reinterpret_cast<uintptr_t>(&budgetCeiling);const BYTE read[]{0x45,0x8B,0x1B};
+            std::memcpy(budget,load,2);std::memcpy(budget+2,&ceiling,8);std::memcpy(budget+10,read,3);at+=13;
+        }else{std::memcpy(budget,begin,sizeof(begin));at+=sizeof(begin);}
         constexpr BYTE capR10[]{0x45,0x3B,0xD3,0x45,0x0F,0x4F,0xD3};
         constexpr BYTE capEbx[]{0x41,0x3B,0xDB,0x41,0x0F,0x4F,0xDB};
         std::memcpy(budget+at,d.r10Budget?capR10:capEbx,sizeof(capR10));at+=sizeof(capR10);
@@ -248,7 +271,7 @@ bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger
         std::vector<BYTE> timerPatch,budgetPatch,queuePatch;
         if(!Relative(base+d.timerCall,bridge,0xE8,5,timerPatch)||!Relative(base+d.budgetSite,budget,0xE9,8,budgetPatch)||!Relative(base+d.queueCall,bridge+64,0xE8,5,queuePatch)){
             VirtualFree(bridge,0,MEM_RELEASE);return Fail(logger,"Title timing bridge displacement rejected");}
-        add(d.timerCall,timerPatch);if(frameStepped){add(d.budgetSite,budgetPatch);add(d.queueCall,queuePatch);}
+        add(d.timerCall,timerPatch);if(frameStepped||ranged){add(d.budgetSite,budgetPatch);add(d.queueCall,queuePatch);}
         realFrameTime=reinterpret_cast<FrameTime>(base+d.timerFunction);realQueueBudget=reinterpret_cast<QueueBudget>(base+d.queueFunction);
         framePacing=reinterpret_cast<DWORD*>(base+d.pacing);
     }
@@ -259,7 +282,7 @@ bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger
         for(size_t i=0;i<=applied;++i)Write(patches[i].site,patches[i].original);
         if(bridge)VirtualFree(bridge,0,MEM_RELEASE);return Fail(logger,"Title timing installation failed; original instructions restored");
     }
-    installedPatches=std::move(patches);installed=true;installedFrameStep=frameStepped;
+    installedPatches=std::move(patches);installed=true;installedFrameStep=frameStepped||ranged;rangedHooks=ranged;
     if(logger)logger(frameStepped?"native_title_frame_step_ready":"native_title_playback_timing_ready",d.title);
     return true;
 }
@@ -271,11 +294,30 @@ void EnableTitleFrameStep(bool enabled) {
     stepping=enabled;
 }
 void CompleteTitleExportFrame(){if(stepping)credit=true;}
+void RetryTitleExportFrame(){if(!stepping)return;if(steps.load()>0)--steps;credit=true;}
 void EnableTitleWallClockCapture(bool enabled){
-    if(!installed||installedFrameStep||!normalWallClock)return;
+    if(!installed||!normalWallClock)return;
     wallCaptureEnabled.store(false,std::memory_order_release);
     wallCaptureEpoch.fetch_add(1,std::memory_order_release);
     wallCaptureEnabled.store(enabled,std::memory_order_release);
+}
+bool BeginTitleWarmup(int32_t targetTick){
+    if(!installed||!rangedHooks||targetTick<=0||targetTick>43200*60)return false;
+    const int32_t current=Cursor();if(current<0||current>=targetTick)return false;
+    warmTarget=targetTick;return true;
+}
+bool TitleWarmupComplete(int32_t targetTick){return installed&&rangedHooks&&Cursor()==targetTick;}
+void SetTitleWarmupHeadTicks(int32_t ticks){warmHead=ticks<0?0:ticks;}
+void SetTitleWarmupSettleTicks(int32_t ticks){warmSettle=ticks<0?0:ticks>43200*60?43200*60:ticks;}
+void EnableTitleWarmup(bool enabled){
+    if(!installed||!rangedHooks||enabled==warming.load())return;
+    if(enabled){
+        if(framePacing){originalPacing=*framePacing;*framePacing=0;}
+        warming=true;return;
+    }
+    // Hold through the frame-step gate before releasing the warm-up, so the game
+    // thread cannot run an unbounded frame between the two. Pacing stays released.
+    credit=false;allowedBudget=0;steps=0;stepping=true;warming=false;
 }
 uint64_t TitleExportStepCount(){return steps.load();}
 bool TitleFrameStepEnabled(){return stepping.load();}

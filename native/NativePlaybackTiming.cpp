@@ -33,6 +33,12 @@ std::atomic<bool> frameStep{false};
 std::atomic<bool> warming{false};
 HMODULE seekModule=nullptr;
 std::atomic<int32_t> warmupTarget{0};
+// Rendered frames decide camera exposure, bloom and other per-view history (halo3.dll
+// 287288 adapts once per rendered view, at most 5% of the remaining gap). Fast-forwarding
+// at ten ticks per frame up to the capture start left that history about ten times too
+// short, so ranged captures opened under-exposed and brightened over their first seconds.
+// The last settleTicks of the warm-up therefore render one frame per tick, as playback does.
+std::atomic<int32_t> settleTicks{600},headTicks{0};
 std::atomic<bool> frameCredit{true};
 std::atomic<uint64_t> frameSteps{0};
 DWORD* framePacing=nullptr;
@@ -44,7 +50,13 @@ FrameTime originalFrameTime = nullptr;
 std::atomic<int> framesPerTick{1};
 float ExportFrameTime() {
     const float elapsed = originalFrameTime();
-    if(warming.load())return 1.0f/6.0f;
+    if(warming.load()){
+        if(seekModule){
+            const int32_t current=*reinterpret_cast<const int32_t*>(reinterpret_cast<const BYTE*>(seekModule)+0x1FD1E18);
+            if(warmupTarget.load()-current<=settleTicks.load()||current<headTicks.load())return 1.0f/60.0f;
+        }
+        return 1.0f/6.0f;
+    }
     if(!frameStep.load())return elapsed;
     if(!frameCredit.exchange(false))return 0.0f;
     ++frameSteps;
@@ -175,9 +187,12 @@ void EnableNativeFrameStep(bool enabled) {
     frameStep = enabled;
 }
 void EnableNativeWarmup(bool enabled) {
+    if(NativeTitleTimingActive()){EnableTitleWarmup(enabled);return;}
     warming=enabled;
     if(framePacing)*framePacing=enabled?0:originalPacing;
 }
+void SetNativeWarmupHeadTicks(int32_t ticks){headTicks=ticks<0?0:ticks;SetTitleWarmupHeadTicks(ticks);}
+void SetNativeWarmupSettleTicks(int32_t ticks){settleTicks=ticks<0?0:ticks>7200?7200:ticks;SetTitleWarmupSettleTicks(ticks);}
 bool InitializeNativeWarmup(HMODULE module, void (*logger)(const char*, const char*)) {
     constexpr std::array<BYTE,24> requestContext{0x8B,0x05,0xB6,0x03,0xEE,0x01,0x8B,0x0D,0x08,0x57,0x04,0x02,0x3B,0xC1,0x7D,0x38,0x83,0x3D,0xED,0x56,0x04,0x02,0xFF,0x75};
     auto* base=reinterpret_cast<BYTE*>(module);
@@ -190,6 +205,7 @@ bool InitializeNativeWarmup(HMODULE module, void (*logger)(const char*, const ch
     return true;
 }
 bool BeginNativeWarmup(int32_t targetTick) {
+    if(NativeTitleTimingActive())return BeginTitleWarmup(targetTick);
     if(!seekModule||targetTick<=0||targetTick>43200*60)return false;
     auto* base=reinterpret_cast<BYTE*>(seekModule);
     int32_t current=-1,pending=0;float speed=-1;
@@ -198,11 +214,18 @@ bool BeginNativeWarmup(int32_t targetTick) {
     warmupTarget=targetTick;return true;
 }
 bool NativeWarmupComplete(int32_t targetTick) {
+    if(NativeTitleTimingActive())return TitleWarmupComplete(targetTick);
     if(!seekModule)return false;
     auto* base=reinterpret_cast<BYTE*>(seekModule);int32_t current=-1;
     return Read(base+0x1FD1E18,&current,4)&&current==targetTick;
 }
 void CompleteNativeExportFrame() { if(NativeTitleTimingActive())CompleteTitleExportFrame();else frameCredit=true; }
+void RetryNativeExportFrame() {
+    if(NativeTitleTimingActive()){RetryTitleExportFrame();return;}
+    if(!frameStep.load())return;
+    if(frameSteps.load()>0)--frameSteps;
+    frameCredit=true;
+}
 uint64_t NativeExportFrameStepCount(){return NativeTitleTimingActive()?TitleExportStepCount():frameSteps.load();}
 
 bool InitializeNativeFrameStep(HMODULE module, void (*logger)(const char*, const char*)) {

@@ -27,3 +27,12 @@ bool InitializeNativeWarmup(HMODULE module, void (*logger)(const char*, const ch
 bool BeginNativeWarmup(int32_t targetTick);
 bool NativeWarmupComplete(int32_t targetTick);
 void EnableNativeWarmup(bool enabled);
+// Ticks before the warm-up target that are rendered one frame per tick so per-view history
+// (exposure, bloom) matches ordinary playback. Default 600 (10 s); 0 restores the old behaviour.
+void SetNativeWarmupSettleTicks(int32_t ticks);
+// Returns a consumed frame credit when that frame rendered without advancing the film, so the
+// next frame repeats the step instead of the capture slipping one tick.
+void RetryNativeExportFrame();
+// Opening film ticks that a warm-up also renders one frame per tick: the engine sets up
+// per-frame camera state there that fast-forwarding leaves wrong for the rest of the film.
+void SetNativeWarmupHeadTicks(int32_t ticks);

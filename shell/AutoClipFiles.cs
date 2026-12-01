@@ -10,12 +10,13 @@ namespace MCCTheaterCapture;
 internal sealed partial class ViewerWindow
 {
     private static readonly string[] AutoClipExtensions = { ".mp4", ".mov" };
-    private string AutoClipRoot => Path.Combine(preferences.BatchOutputRoot, "Automatic clips");
+    private string AutoClipRoot => string.IsNullOrWhiteSpace(preferences.AutoClipFolder) ? Path.Combine(preferences.BatchOutputRoot, "Automatic clips") : preferences.AutoClipFolder;
+    // Only the clips of the film that is exporting right now are off limits; every clip shares one folder.
+    private bool AutoClipBusy(string path) => monitorRecording?.Plan.Clips.Any(c => string.Equals(c.File, path, StringComparison.OrdinalIgnoreCase)) == true;
 
     private object AutoClipListing()
     {
         string root = AutoClipRoot;
-        string? busy = monitorRecording?.Plan.OutputDirectory;
         var files = new List<(DateTime modified, object file)>();
         if (Directory.Exists(root))
         {
@@ -31,13 +32,13 @@ internal sealed partial class ViewerWindow
                     record = f.Clips?.FirstOrDefault(c => string.Equals(c.File, path, StringComparison.OrdinalIgnoreCase));
                     if (record != null) { owner = f; break; }
                 }
-                bool exporting = busy != null && string.Equals(Path.GetDirectoryName(path)?.TrimEnd('\\'), busy.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+                bool exporting = AutoClipBusy(path);
                 files.Add((info.LastWriteTimeUtc, new
                 {
                     path, name = Path.GetFileNameWithoutExtension(path), extension = Path.GetExtension(path),
                     folder = Path.GetRelativePath(root, Path.GetDirectoryName(path) ?? root),
                     size = info.Length, modifiedUtc = info.LastWriteTimeUtc, exporting,
-                    medal = NullIfEmpty(record?.Medal), map = NullIfEmpty(record?.Map), film = owner?.Name, titleName = owner == null ? null : FilmTitle.All.FirstOrDefault(t => t.Id == owner.Title)?.DisplayName, durationSeconds = record?.DurationSeconds
+                    medal = NullIfEmpty(record?.Medal), map = NullIfEmpty(record?.Map), film = owner?.Name, title = owner?.Title, titleName = owner == null ? null : FilmTitle.All.FirstOrDefault(t => t.Id == owner.Title)?.DisplayName, durationSeconds = record?.DurationSeconds
                 }));
             }
         }
@@ -58,8 +59,7 @@ internal sealed partial class ViewerWindow
 
     private void RequireAutoClipIdle(string path)
     {
-        string? busy = monitorRecording?.Plan.OutputDirectory;
-        if (busy != null && string.Equals(Path.GetDirectoryName(path)?.TrimEnd('\\'), busy.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        if (AutoClipBusy(path))
             throw new IOException("This film's clips are still exporting. Try again when the export finishes.");
     }
 
@@ -72,6 +72,14 @@ internal sealed partial class ViewerWindow
             Directory.CreateDirectory(AutoClipRoot);
             Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true, ArgumentList = { AutoClipRoot } });
             return null;
+        }
+        if (type == "autoclips-pick-folder")
+        {
+            // Clips are saved directly into the chosen folder. An export that is already running finishes where it started.
+            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose where automatic clips are saved" };
+            if (Directory.Exists(AutoClipRoot)) dialog.InitialDirectory = AutoClipRoot;
+            if (dialog.ShowDialog(this) == true) { preferences.AutoClipFolder = dialog.FolderName; SavePreferences(); PublishMonitoring(); }
+            return AutoClipListing();
         }
         string path = AutoClipPath(request);
         switch (type)

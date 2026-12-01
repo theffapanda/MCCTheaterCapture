@@ -325,7 +325,7 @@ bool Input(void*, int player, unsigned char* bytes)
     // Retail host input: int32 isKeyboardMouse at +0, XInput buttons at
     // +0x120. The original Halo controller mapping routes Back to showscores.
     // All other keys, axes and buttons remain zero, including on release.
-    if(player==0 && NativeScoreboardRequested()) {
+    if(player==0 && (NativeScoreboardRequested() || (env->holdBack && env->holdBack()))) {
         const uint16_t backButton=0x0020;
         std::memcpy(bytes+0x120,&backButton,sizeof(backButton));
     }

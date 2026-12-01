@@ -75,10 +75,34 @@ static std::atomic<bool> backgroundVisibilityFailed{false};
 static std::atomic<int32_t> backgroundInitialTick{-1};
 static int32_t backgroundTotalTicks=0;
 static int32_t recordStartTick=0;
+// Ticks before a ranged capture that are rendered one frame per tick; -1 selects the title default.
+static int32_t warmupSettleTicks=-1;
+static int32_t warmupHeadTicks=-1;
+// Rendered-frame number at which a ranged capture receives its first frame-step credit; 0 = none pending.
+static std::atomic<uint64_t> rangedFirstCreditFrame{0};
+// Film cursor at which a forward warm-up stops so the capture matches one replayed from tick
+// zero. Frame-stepped video shows source frame N before the cursor reaches N: two ticks early on
+// Halo 3 (the unrecorded opening frame plus its two-frame camera pipeline), one tick on the other
+// titles, all measured against full replays. Sound follows the simulation itself, so every
+// soundtrack pass warms up to the exact tick; the video offsets left it one to two ticks late.
+static int32_t WarmupTargetTick(){return recordStartTick-(!offlineExport?0:gameTitle->Halo3()?2:1);}
+// Opening film ticks rendered one frame per tick. The engines set up per-frame camera state in
+// the first seconds of a film; fast-forwarding through them left Halo 3 in third person and
+// changed Reach's death camera later in the match. Two seconds was enough; ten is the margin.
+static int32_t DefaultWarmupHeadTicks(){return 600;}
+// Ticks before a ranged capture that are rendered one frame per tick, so per-view history matches
+// a replay from tick zero. Ten seconds settles exposure on most titles. Halo 2 Anniversary's
+// exposure has a much longer memory: two minutes measured closest to a full replay both early
+// and late in a match (rendering every skipped tick was no closer). Its soundtrack pass has no
+// picture to settle.
+static int32_t DefaultWarmupSettleTicks(){return offlineExport&&!std::strcmp(gameTitle->folder,"groundhog")?7200:600;}
 static int32_t CurrentFilmTick(){
     if(!gameTitle->Halo3())return TitleFilmTick();
     int32_t tick=0;SIZE_T count=0;ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<BYTE*>(gameModule)+0x1FD1E18,&tick,sizeof(tick),&count);return tick;
 }
+// H2A/H4 open only a compact Game Over panel at the end of a match; the full
+// player scoreboard needs a Back press. Halo 3 and Reach show it unprompted.
+static bool EndScoreboardBack(){return !gameTitle->Halo3()&&TitleGameOverPanelShown();}
 static bool PlayerNameHidden(){return gameTitle->Halo3()?NativePlayerNameHiddenForCapture():TitleHudHiddenForCapture();}
 static void SendJson(const std::string& json) { std::lock_guard<std::mutex> lock(pipeMutex); std::fputs(json.c_str(),stdout); std::fputc('\n',stdout); std::fflush(stdout); }
 static std::atomic<double> firstPlaybackFrame{0};
@@ -277,12 +301,25 @@ static void EndFrame(IDXGISwapChain* chain,unsigned int* presentFlags) {
       if(!playbackStarted) { playbackStarted=true; LogText("native_playback_started","filmTick="+std::to_string(tick)); }
       if(firstPlaybackFrame==0&&Elapsed()>=nextSceneAttempt) { nextSceneAttempt=Elapsed()+.1; if(Capture(chain,n,tick)) { firstPlaybackFrame=Elapsed(); firstPlaybackTick=tick; nextCapture=Elapsed()+30; LogText("first_native_scene_frame","filmTick="+std::to_string(tick)); SendJson("{\"type\":\"ready\",\"tick\":"+std::to_string(tick)+",\"orbitSupported\":"+(IsNativeOrbitSupported()?"true":"false")+",\"sceneReady\":"+(firstPlaybackFrame>0?"true":"false")+"}"); } }
     }
+    // Resuming after a forward warm-up takes effect on the game thread a frame or so later. A step
+    // consumed before then renders the primed tick again and leaves the whole range one tick late
+    // (seen on every Reach run and intermittently on Halo 3 and Halo 4), so the first credit waits.
+    if(const uint64_t due=rangedFirstCreditFrame.load();due&&static_cast<uint64_t>(n)>=due){rangedFirstCreditFrame=0;CompleteNativeExportFrame();}
     if(chain&&(PlaybackReady()||IsNativeRecordingActive())) {
       const bool prime=backgroundMode&&backgroundPrimeRequested.exchange(false);
       const bool nameVerified=!backgroundMode||PlayerNameHidden();
       if(backgroundMode&&(prime||backgroundCaptureArmed)&&!nameVerified){backgroundVisibilityFailed=true;RequestStopNativeRecording();}
-      const bool hold=!nameVerified||(!prime&&(paused.load()||!PlaybackReady()||(backgroundMode&&!backgroundCaptureArmed)));
+      // After a forward warm-up the resume request can land after the first frame-step credit was
+      // consumed: that frame renders the primed tick again. Capturing it would leave the whole
+      // range one tick late, so hand the credit back until the film cursor first moves.
+      // Halo 3 is excluded: its cursor trails the frame by design and it never showed the slip.
+      static int32_t rangedPrimeTick=-1;static bool rangedAdvanced=false;
+      if(prime)rangedPrimeTick=tick;
+      const bool rangedStall=offlineExport&&recordStartTick>0&&!gameTitle->Halo3()&&!prime&&backgroundCaptureArmed&&!rangedAdvanced&&rangedPrimeTick>=0&&tick==rangedPrimeTick&&!paused.load()&&rangedFirstCreditFrame.load()==0&&NativeExportFrameStepCount()==1;
+      if(!rangedStall&&!prime&&backgroundCaptureArmed&&rangedPrimeTick>=0&&tick!=rangedPrimeTick)rangedAdvanced=true;
+      const bool hold=!nameVerified||rangedStall||(!prime&&(paused.load()||!PlaybackReady()||(backgroundMode&&!backgroundCaptureArmed)));
       NativeRecorderFrame(chain,tick,hold);
+      if(rangedStall){RetryNativeExportFrame();Log("background_first_step_retried","the first frame-step did not advance the film; repeated");}
       if(offlineExport&&!hold){
         const auto snapshot=SnapshotNativeRecordingJson();
         if(offlineFrameLimit&&JsonNumber(snapshot,"capturedFrames")>=offlineFrameLimit){
@@ -451,6 +488,8 @@ static int Run(int argc,wchar_t** argv) {
       else if(key==L"--frame-rate") {if(!_wcsicmp(value,L"60"))exportFramesPerTick=1;else if(!_wcsicmp(value,L"120"))exportFramesPerTick=2;else{std::fprintf(stderr,"--frame-rate expects 60 or 120\n");return 2;}}
       else if(key==L"--video-bitrate") {wchar_t* end=nullptr;const long mbps=wcstol(value,&end,10);if(end==value||!end||*end||mbps<10||mbps>150){std::fprintf(stderr,"--video-bitrate expects Mbps from 10 to 150\n");return 2;}ConfigureNativeVideoBitrate(static_cast<unsigned>(mbps));}
       else if(key==L"--keyframe-half-seconds") {wchar_t* end=nullptr;const long half=wcstol(value,&end,10);if(end==value||!end||*end||half<1||half>8){std::fprintf(stderr,"--keyframe-half-seconds expects 1 to 8\n");return 2;}ConfigureNativeKeyframeInterval(static_cast<unsigned>(half));}
+      else if(key==L"--warmup-head-ticks") {wchar_t* end=nullptr;long selected=wcstol(value,&end,10);if(end==value||!end||*end||selected<0||selected>43200*60){std::fprintf(stderr,"--warmup-head-ticks expects a bounded tick count\n");return 2;}warmupHeadTicks=static_cast<int32_t>(selected);}
+      else if(key==L"--warmup-settle-ticks") {wchar_t* end=nullptr;long selected=wcstol(value,&end,10);if(end==value||!end||*end||selected<0||selected>43200*60){std::fprintf(stderr,"--warmup-settle-ticks expects a bounded tick count\n");return 2;}warmupSettleTicks=static_cast<int32_t>(selected);}
       else if(key==L"--record-start-tick") {wchar_t* end=nullptr;long selected=wcstol(value,&end,10);if(end==value||!end||*end||selected<0||selected>43200*60){std::fprintf(stderr,"--record-start-tick expects a bounded native tick\n");return 2;}recordStartTick=static_cast<int32_t>(selected);}
       else { std::fwprintf(stderr,L"Unknown argument: %s\n",key.c_str()); return 2; }
     }
@@ -483,6 +522,7 @@ static int Run(int argc,wchar_t** argv) {
     if(!gameTitle){LogText("failure",titleError);return 3;}
     if(!selectedTitle.empty()&&selectedTitle!=gameTitle->wideFolder){Log("failure","Requested title does not match the original Theater film header");return 3;}
     LogText("native_title",gameTitle->folder);
+    if(recordStartTick>0){const int32_t settle=warmupSettleTicks>=0?warmupSettleTicks:DefaultWarmupSettleTicks();SetNativeWarmupSettleTicks(settle);SetNativeWarmupHeadTicks(warmupHeadTicks>=0?warmupHeadTicks:DefaultWarmupHeadTicks());LogText("native_warmup_settle",std::to_string(settle)+" ticks rendered at one frame per tick before the range");}
     ReplayViewSettings viewSettings;
     const bool explicitSettings=!settingsIni.empty();
     if(!explicitSettings)settingsIni=DefaultReplaySettingsIni();
@@ -491,6 +531,7 @@ static int Run(int argc,wchar_t** argv) {
     if(explicitSettings||settingsFound||settingsError) {
       std::string error;
       if(!LoadReplayViewSettings(settingsIni,viewSettings,error,gameTitle->settingsIndex)) {LogText("failure",error+": "+Narrow(settingsIni.wstring()));return 2;}
+      if(!error.empty()) LogText("warning",error+": "+Narrow(settingsIni.wstring()));
     }
     if(fovOverride) {viewSettings.fovDegrees=fovOverride;viewSettings.vehicleFovDegrees=fovOverride;}
     std::ostringstream view;
@@ -551,8 +592,7 @@ static int Run(int argc,wchar_t** argv) {
       if((offlineExport||recordStartTick>0)&&!InitializeNativeFrameStep(gameModule,Log)){Log("failure","Frame-stepped export is unavailable for this engine build");return 11;}
       if(recordStartTick>0&&!InitializeNativeWarmup(gameModule,Log)){Log("failure","Forward warm-up is unavailable for this engine build");return 11;}
     }else{
-      if(recordStartTick>0){Log("failure","Ranged warm-up is only verified for Halo 3");return 11;}
-      if(!InitializeTitlePlaybackMetadata(gameModule,gameTitle->folder,Log)||(backgroundMode&&!InitializeTitlePlaybackTiming(gameModule,gameTitle->folder,Log,offlineExport))){Log("failure","Verified title playback timing is unavailable");return 11;}
+      if(!InitializeTitlePlaybackMetadata(gameModule,gameTitle->folder,Log)||(backgroundMode&&!InitializeTitlePlaybackTiming(gameModule,gameTitle->folder,Log,offlineExport,recordStartTick>0))){Log("failure","Verified title playback timing is unavailable");return 11;}
     }
     if(backgroundMode&&!InitializeNativeSilentPlayback(gameModule,Log)) {LogText("failure","Silent background audio is unavailable: "+NativeSilentPlaybackError());return 11;}
     ObserveImports();
@@ -565,7 +605,7 @@ static int Run(int argc,wchar_t** argv) {
     BOOL lossy=FALSE; int pathLength=WideCharToMultiByte(CP_ACP,WC_NO_BEST_FIT_CHARS,film.c_str(),-1,nullptr,0,nullptr,&lossy); static std::string filmA;filmA.assign(pathLength,'\0'); WideCharToMultiByte(CP_ACP,WC_NO_BEST_FIT_CHARS,film.c_str(),-1,filmA.data(),pathLength,nullptr,&lossy);
     if(lossy||pathLength>256) { Log("failure","Native recording path must be representable as an ANSI path shorter than 256 bytes"); return 8; }
     *(const char**)(config.data()+0x2BF20)=filmA.c_str(); config[0xA]=60;
-    static ReplayHostEnvironment env{}; env.mccRoot=root.wstring(); env.title=gameTitle->folder;env.gameRoot=(root/gameTitle->wideFolder).wstring(); env.outputRoot=output.wstring(); env.width=width; env.height=height; env.viewSettings=viewSettings; env.log=Log; env.endFrame=EndFrame; env.gameState=State; env.nativeMessage=Message;
+    static ReplayHostEnvironment env{}; env.mccRoot=root.wstring(); env.title=gameTitle->folder;env.gameRoot=(root/gameTitle->wideFolder).wstring(); env.outputRoot=output.wstring(); env.width=width; env.height=height; env.viewSettings=viewSettings; env.log=Log; env.endFrame=EndFrame; env.gameState=State; env.nativeMessage=Message; env.holdBack=EndScoreboardBack;
     if(!InitializeNativeFonts(device.Get(),context.Get(),root.c_str(),Log)) { Log("failure","Unable to initialize MCC font assets for native text rendering"); return 7; }
     if(!InitializeNativeRecorder(device.Get(),context.Get(),Log)) { Log("failure","Unable to initialize native recording service"); return 7; }
     if(gameTitle->Halo3())InitializeNativeHud(gameModule,Log);
@@ -630,7 +670,7 @@ static int Run(int argc,wchar_t** argv) {
             if(recordStartTick>0){
               // The unrecorded opening frame and two-frame native camera
               // pipeline put source frame N at cursor N-2 after forward warm-up.
-              if(!BeginNativeWarmup(recordStartTick-2))stopBackground("Native forward target was rejected",false);
+              if(!BeginNativeWarmup(WarmupTargetTick()))stopBackground("Native forward target was rejected",false);
               else{
                 EnableNativeFrameStep(false);EnableNativeWarmup(true);
                 ((void*(*)(void*,int,const void*))table[3])(nativeEngine,1,nullptr);paused=false;
@@ -643,7 +683,7 @@ static int Run(int argc,wchar_t** argv) {
             else {backgroundPhase=BackgroundPhase::Starting;backgroundPhaseStart=Clock::now();Log("background_capture_prepared","original initial frame paused; player name hidden; silent output verified; encoder starting");}
           } else if(Clock::now()-backgroundPhaseStart>std::chrono::seconds(backgroundPauseApplied?20:180))stopBackground("Timed out preparing the original film, player-name hiding or silent game audio",false);
         } else if(backgroundPhase==BackgroundPhase::Warming) {
-          if(NativeWarmupComplete(recordStartTick-2)){
+          if(NativeWarmupComplete(WarmupTargetTick())){
             EnableNativeWarmup(false);EnableNativeFrameStep(true);
             ((void*(*)(void*,int,const void*))table[3])(nativeEngine,0,nullptr);paused=true;backgroundInitialTick=recordStartTick;
             LogText("background_warmup_completed","targetTick="+std::to_string(recordStartTick)+"; initialFilmTick="+std::to_string(CurrentFilmTick()));
@@ -659,7 +699,9 @@ static int Run(int argc,wchar_t** argv) {
               else if(recordStartTick>0)EnableNativeFrameStep(false);
               if(!offlineExport)EnableTitleWallClockCapture(true);
               backgroundCaptureArmed=true;((void*(*)(void*,int,const void*))table[3])(nativeEngine,1,nullptr);paused=false;
-              if(offlineExport)CompleteNativeExportFrame();
+              // A ranged capture grants its first frame-step a few rendered frames after resuming, so the
+              // engine has left its paused state before the first step is consumed (see EndFrame).
+              if(offlineExport){if(recordStartTick>0)rangedFirstCreditFrame=frameCount.load()+4;else CompleteNativeExportFrame();}
               backgroundPhase=BackgroundPhase::Recording;backgroundPhaseStart=Clock::now();
               LogText("background_capture_started","initialFilmTick="+std::to_string(backgroundInitialTick.load())+"; hidden=true; playerNameVisible=false; silentGameAudio=true");
             }

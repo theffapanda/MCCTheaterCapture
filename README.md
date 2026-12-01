@@ -10,11 +10,11 @@ Requires Windows x64, an installed copy of MCC with the matching game content, a
 
 Extract the complete release ZIP and open `MCCTheaterCapture.exe`. Add films from **Library**, arrange the sequence on **Record**, choose export settings, and click **Start export**. Keep the app open until the export finishes.
 
-Browse your Theater films and add them to the sequence from the library.
+Browse your Theater films and add them to the sequence from the library. **Rescan** (or F5) picks up films saved since the library was opened.
 
 ![Film library in MCC Theater Capture](docs/screenshots/library.png)
 
-Turn on **Monitor MCC films** on the **Auto Clipping** tab to preserve completed Halo 3, Reach, Halo 4 and Halo 2 Anniversary autosaves and find Double Kills or better without opening Theater. Check **Automatically export clips** to make MP4 clips at your chosen resolution and quality with game audio in the background as soon as each film is scanned, even while MCC is still open. Keep the app open; monitoring and unfinished exports resume when you reopen it. Use **Activity & settings** to review results, export individual matches, change the minimum multikill or open saved films. The minimum applies to newly discovered films; exports include three seconds before and after each multikill.
+Flip the switch on the **Auto Clipping** tab to preserve completed Halo 3, Reach, Halo 4 and Halo 2 Anniversary autosaves and find Double Kills or better without opening Theater; the dot on the tab shows whether it is on. Choose **Export a clip** to make MP4 clips at your chosen resolution and quality with game audio in the background as soon as each film is scanned, even while MCC is still open. Keep the app open; monitoring and unfinished exports resume when you reopen it. Every automatic clip is saved into the one folder shown on the tab, named by date, game, map and medal; **Change…** picks a different folder. Use **Activity & settings** to review results, export individual matches, change the minimum multikill or open saved films. The minimum applies to newly discovered films; exports include three seconds before and after each multikill.
 
 ![Auto Clipping tab with monitoring settings and clip files in MCC Theater Capture](docs/screenshots/auto-clipping.png)
 

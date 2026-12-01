@@ -111,6 +111,7 @@ bool LoadReplayViewSettings(const std::filesystem::path& path, ReplayViewSetting
     std::string bytes(static_cast<size_t>(size), '\0');
     if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) || !Decode(bytes)) { error = "Cannot read view settings INI encoding"; return false; }
     ReplayViewSettings parsed;
+    std::string warning;
     bool section = false;
     std::istringstream lines(bytes);
     std::string line;
@@ -129,13 +130,21 @@ bool LoadReplayViewSettings(const std::filesystem::path& path, ReplayViewSetting
         bool valid = true;
         if (key == footKey || key == vehicleKey)
         {
-            int fov = 0;
-            valid = Number(value, fov) && fov > 0 && fov < 180;
-            if (valid) (key == footKey ? parsed.fovDegrees : parsed.vehicleFovDegrees) = fov;
+            // Accept decimals (rounded). A bad value keeps the default FOV and
+            // is reported as a warning instead of failing the capture.
+            double fov = 0;
+            const long rounded = Number(value, fov) && std::isfinite(fov) && std::abs(fov) < 1e6 ? std::lround(fov) : 0;
+            if (rounded > 0 && rounded < 180) (key == footKey ? parsed.fovDegrees : parsed.vehicleFovDegrees) = static_cast<int>(rounded);
+            else
+            {
+                if (!warning.empty()) warning += "; ";
+                warning += "Ignored invalid " + std::string(key) + " at INI line " + std::to_string(lineNumber) + ", using default FOV";
+            }
         }
         else if (key == weaponKey) valid = WeaponOffsets(value, parsed);
         if (!valid) { error = "Invalid " + std::string(key) + " at INI line " + std::to_string(lineNumber); return false; }
     }
     settings = parsed;
+    error = warning;
     return true;
 }

@@ -145,7 +145,7 @@ internal sealed class BatchRecording : IDisposable
         plan.Encoding??=new();plan.Encoding.Validate();
         if(plan.CaptureKind=="highlights")throw new IOException("Multikill exports require a mcc-highlights/v1 job. Find and select highlights in the export desk first.");
         if(plan.Schema!="mcc-batch/v1"||!Guid.TryParseExact(plan.Id,"N",out _))throw new IOException("Unsupported batch job or invalid job ID.");
-        if(plan.CaptureProfile!="offline-1440p60-v2")throw new IOException("This job uses an older capture profile. Start a New reel to render every film frame at 60 fps.");
+        if(plan.CaptureProfile!="offline-1440p60-v2")throw new IOException("This job uses an older capture profile. Start a new export to render every film frame at 60 fps.");
         if(plan.Mode is not ("separate" or "combined" or "both"))throw new IOException("Choose Separate MP4s, One combined MP4, or Both.");
         if(plan.Fov<55||plan.Fov>120)throw new IOException("Batch FOV must be between 55 and 120 degrees.");
         if(plan.FrameRate is not (60 or 120))throw new IOException("Choose 60 or 120 fps.");
@@ -174,7 +174,7 @@ internal sealed class BatchRecording : IDisposable
         if(plan.OutputResolution!=1440||plan.OutputQuality!="high")signatureData+=$"|video:{plan.OutputResolution}:{plan.OutputQuality}"+plan.Encoding.ExportKey(plan.OutputQuality);
         signatureData+=plan.Encoding.CaptureKey;
         var signature=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signatureData)));
-        if(plan.Signature.Length>0&&plan.Signature!=signature)throw new IOException("This job's sources, capture settings or renderer changed. Start a New reel to avoid reusing incompatible captures.");
+        if(plan.Signature.Length>0&&plan.Signature!=signature)throw new IOException("This job's sources, capture settings or renderer changed. Start a new export to avoid reusing incompatible captures.");
         plan.Signature=signature;
     }
 

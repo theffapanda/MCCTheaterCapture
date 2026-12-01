@@ -18,6 +18,11 @@ internal sealed class HighlightJobPlan
     public ExportEncoding Encoding { get; set; } = new();
     public string MccRoot { get; set; } = "";
     public string OutputDirectory { get; set; } = "";
+    // Automatic clips: scratch files and clip manifests go here so the output folder holds only
+    // finished clips. Empty keeps them beside the clips (".parts" and clip.mp4.json).
+    public string WorkDirectory { get; set; } = "";
+    // Automatic clips: readable file name stem ("<prefix> <medal>"). Empty keeps numbered names.
+    public string FilePrefix { get; set; } = "";
     public string? SettingsIni { get; set; }
     public string SettingsSnapshot { get; set; } = "";
     public int Fov { get; set; } = 91;
@@ -170,9 +175,9 @@ internal sealed class HighlightRecording : IDisposable
                     int captureEnd = Math.Min(index.TotalTicks, pending.Max(c => c.EndTick) + 30);
                     double through = captureEnd / 60.0;
                     Plan.PrefixSeconds = through;
-                    // Forward warm-up is verified only for Halo 3. Other engines
-                    // record from tick zero and trim against that same timeline.
-                    int captureStart = index.Title == "halo3" ? Math.Max(0, pending.Min(c => c.StartTick) - 120) : 0;
+                    // Forward warm-up is verified against full replays for every supported title, so
+                    // capture starts two seconds before the first clip instead of at tick zero.
+                    int captureStart = Math.Max(0, pending.Min(c => c.StartTick) - 120);
                     if (captureStart < 3) captureStart = 0;
                     Plan.CaptureStartTick = captureStart;
                     string? cacheKey = null;
@@ -204,7 +209,7 @@ internal sealed class HighlightRecording : IDisposable
                     else
                     {
                         Plan.CapturedSources++;
-                        prefix = Path.Combine(Plan.OutputDirectory, ".parts", "source-" + Guid.NewGuid().ToString("N") + ".mp4");
+                        prefix = Path.Combine(Plan.WorkDirectory.Length > 0 ? Plan.WorkDirectory : Path.Combine(Plan.OutputDirectory, ".parts"), "source-" + Guid.NewGuid().ToString("N") + ".mp4");
                         async Task<BackgroundRecordingStatus> CaptureRange()
                         {
                             var session = Path.Combine(Path.GetDirectoryName(checkpoint)!, "sessions", Guid.NewGuid().ToString("N"));
@@ -249,9 +254,16 @@ internal sealed class HighlightRecording : IDisposable
                         cancellation.Token.ThrowIfCancellationRequested(); var clip = pending[i]; clip.State = "trimming";
                         Publish("trimming", $"Saving {clip.Medal} · {clip.Recorder} · {clip.DurationSeconds:F2}s");
                         string folder = Plan.Mode == "combined" ? Path.Combine(Plan.OutputDirectory, ".parts") : Plan.OutputDirectory;
-                        Directory.CreateDirectory(folder);
+                        string scratch = Plan.WorkDirectory.Length > 0 ? Plan.WorkDirectory : folder;
+                        Directory.CreateDirectory(folder); Directory.CreateDirectory(scratch);
                         string name = $"{Plan.Clips.IndexOf(clip) + 1:000}-{BatchRecording.SafeName(clip.Recorder)}-{BatchRecording.SafeName(clip.Medal)}-{clip.Id[..8]}-{Guid.NewGuid().ToString("N")[..6]}";
-                        string final = Path.Combine(folder, name + ".mp4"), temp = Path.Combine(folder, name + ".partial.mp4"), captions = Path.Combine(folder, name + ".captions.png");
+                        if (Plan.FilePrefix.Length > 0)
+                        {
+                            // One shared folder: a readable name, numbered only when it is already taken.
+                            string stem = BatchRecording.SafeName(Plan.FilePrefix + " " + clip.Medal); name = stem;
+                            for (int copy = 2; File.Exists(Path.Combine(folder, name + "." + Plan.OutputFormat)); copy++) name = $"{stem} ({copy})";
+                        }
+                        string final = Path.Combine(folder, name + ".mp4"), temp = Path.Combine(scratch, name + ".partial.mp4"), captions = Path.Combine(scratch, name + ".captions.png");
                         try
                         {
                             var arguments = new List<string> { "-hide_banner", "-v", "error", "-nostdin", "-n", "-ss", Seconds(clip.StartTick - (cached?.StartTick ?? captureStart)), "-i", cached?.File ?? prefix! };
@@ -350,7 +362,7 @@ internal sealed class HighlightRecording : IDisposable
         measurement.TryGetProperty("channels", out var channels) && channels.ValueKind == JsonValueKind.Number && channels.TryGetInt32(out int channelCount) && channelCount == 2 &&
         measurement.TryGetProperty("samplesVerified", out var covered) && covered.ValueKind == JsonValueKind.Number && covered.TryGetInt64(out long checkedSamples) && checkedSamples == samples &&
         measurement.TryGetProperty("windowsVerified", out var windows) && windows.ValueKind == JsonValueKind.Number && windows.TryGetInt32(out int windowCount) && windowCount > 0;
-    private void WriteManifest(HighlightClip clip) => File.WriteAllText(clip.File + ".json", JsonSerializer.Serialize(new { schema = "mcc-highlight-clip/v1", renderer = "native-medals-v1", indexSchema = "mcc-film-events/v1", Plan.Fov, Plan.Format, Plan.OutputResolution, Plan.OutputQuality, Plan.Encoding, settingsHash = BatchRecording.Hash(Plan.SettingsSnapshot), clip }, BatchRecording.Json));
+    private void WriteManifest(HighlightClip clip) => File.WriteAllText((Plan.WorkDirectory.Length > 0 ? Path.Combine(Plan.WorkDirectory, Path.GetFileName(clip.File)) : clip.File) + ".json", JsonSerializer.Serialize(new { schema = "mcc-highlight-clip/v1", renderer = "native-medals-v1", indexSchema = "mcc-film-events/v1", Plan.Fov, Plan.Format, Plan.OutputResolution, Plan.OutputQuality, Plan.Encoding, settingsHash = BatchRecording.Hash(Plan.SettingsSnapshot), clip }, BatchRecording.Json));
     private async Task VerifyFormat(string file, CancellationToken token, bool nativeCapture = false)
     {
         using var doc = JsonDocument.Parse(await BatchRecording.Execute(BatchRecording.FindTool("ffprobe")!, new[] { "-v", "error", "-show_streams", "-of", "json", file }, token));

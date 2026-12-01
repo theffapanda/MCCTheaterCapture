@@ -7,6 +7,8 @@
   let highlightDiagnosticsKey = '', highlightDiagnosticsRendered = false;
   let formatClipId = '';
   let monitoring = {}, monitorSaving = false, monitorFilmsKey = '';
+  let moviesFolder = '', newFilmIds = new Set(), libraryScan = null, libraryScannedAt = 0;
+  const monitorOn = () => $('monitor-enabled').getAttribute('aria-checked') === 'true';
   const highlightMode = () => $('capture-length').value === 'highlights';
   const pending = new Map();
   function native(type, data = {}, files) {
@@ -86,7 +88,10 @@
     $('hero-add').textContent = queued ? '✓ In sequence' : '+ Add to sequence';
     $('asset-status').textContent = Object.keys(artwork).length ? 'MCC ARTWORK · LOCAL GAME FILES' : 'LOCAL WORKSPACE · MAP ART UNAVAILABLE';
   }
-  function openLibrary() {if (!$('library-dialog').open) $('library-dialog').showModal();$('search').focus();}
+  function openLibrary() {
+    if (!$('library-dialog').open) {$('library-dialog').showModal();if (Date.now() - libraryScannedAt > 5000) rescanLibrary(false);}
+    $('search').focus();
+  }
   function closeLibrary() {$('library-dialog').close();}
   function moveItem(from, to) {
     if (locked() || from === to || !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= draft.items.length || to >= draft.items.length) return;
@@ -177,7 +182,8 @@
     for (const film of shown) {
       const selected = queued.has(film.path.toLowerCase()), row = el('div', null, `film${selected ? ' queued' : ''}`);
       const thumbnail = el('div', null, 'film-thumbnail');image(film.map, thumbnail, film);row.append(thumbnail);
-      const title = el('button', displayMap(film.map, film), 'film-title');title.title = film.name;title.onclick = () => {selectFilm(film);closeLibrary();};
+      const title = el('button', displayMap(film.map, film), 'film-title');title.title = film.name;
+      if (newFilmIds.has(film.id)) {row.classList.add('fresh');title.append(el('span', 'NEW', 'film-new'));}title.onclick = () => {selectFilm(film);closeLibrary();};
       const info = el('div'); info.append(title, el('div', film.gameVariantName || film.gameType || film.name, 'film-mode'));
       const meta = el('div', null, 'film-meta'); if(film.titleName) meta.append(el('span',film.titleName)); meta.append(el('span', film.duration || duration(film.totalTicks / 60)));
       const open = el('button', 'Open', 'text-button'); open.title = film.name; open.disabled = !!batch.running;
@@ -250,13 +256,13 @@
     let issue = !n ? 'Add at least one film to start.' : !Number.isInteger(draft.fov) || draft.fov < 55 || draft.fov > 120 ? 'Choose a FOV from 55 to 120.' : draft.sampleSeconds != null && (!Number.isFinite(draft.sampleSeconds) || draft.sampleSeconds <= 0 || draft.sampleSeconds > 43200) ? 'Choose a positive sample length up to 43200 seconds.' : draft.outputQuality === 'custom' && (!Number.isInteger(encoding.crf) || encoding.crf < 0 || encoding.crf > 51) ? 'Choose a custom CRF from 0 to 51.' : !batch.toolsReady ? 'Bundled export tools are missing. Extract the complete application package again.' : singleJob && !singleJob.finished ? 'A single-film recording is active.' : (draft.frameRate || 60) === 120 && !highlightMode() && draft.items.some(i => (i.title || 'halo3') !== 'halo3') ? '120 fps works with Halo 3 films only. Remove the other films or choose 60 fps.' : '';
     if (batch.running) issue = 'Export in progress.';
     const complete = draft.state === 'completed' && !!draft.signature;
-    $('preflight').textContent = issue || (complete ? 'This job is complete. Start a new reel to export again.' : draft.signature ? 'Ready to resume.' : `${plural(n, 'film')} ready`);
+    $('preflight').textContent = issue || (complete ? 'This export is finished. Export it again, or change the sequence or settings.' : draft.signature ? 'Ready to resume.' : `${plural(n, 'film')} ready`);
     $('preflight').classList.toggle('ready', !issue);
-    $('start-batch').disabled = !!issue || !!batch.running || busy || complete;
-    $('start-batch').textContent = batch.running ? 'Export running…' : draft.signature ? 'Resume export' : `Start export${n ? ` · ${plural(n, 'film')}` : ''}`;
+    $('start-batch').disabled = !!issue || !!batch.running || busy;
+    $('start-batch').textContent = batch.running ? 'Export running…' : complete ? `Export again · ${plural(n, 'film')}` : draft.signature ? 'Resume export' : `Start export${n ? ` · ${plural(n, 'film')}` : ''}`;
     for (const id of ['output-resolution','output-quality','output-fps','output-format','output-crf','output-preset','output-tune','capture-bitrate','capture-keyframe','audio-bitrate','reel-name','batch-fov','capture-length','sample-seconds','continue-errors','output-folder','pick-batch','empty-add','add-all']) $(id).disabled = isLocked;
     for (const radio of document.querySelectorAll('input[name=mode]')) radio.disabled = isLocked;
-    $('new-job').disabled = isLocked;
+    $('clear-sequence').disabled = isLocked;
     renderHighlights();
     const resolution = draft.outputResolution || 1440, quality = draft.outputQuality || 'high';
     $('capture-resolution').textContent=resolution === 2160 ? `4K${draft.frameRate || 60} (upscaled)` : `${resolution}p${draft.frameRate || 60}`;
@@ -353,11 +359,12 @@
 
   async function refresh() {
     const catalog = await native('catalog'); films = catalog.films; batch = catalog.batch;artwork = catalog.artwork || {};receiveHighlights(catalog.highlights || {});receiveMonitoring(catalog.monitoring || {});
+    moviesFolder = catalog.movies || '';libraryScannedAt = Date.now();renderFolder();
     $('background-recording').checked = !!catalog.backgroundRecording;showBackground(catalog.job);applyDraft(batch.draft);
     if (!catalog.maps) $('status').textContent = 'Choose the MCC halo3/maps folder to enable export.';
   }
   function importFilms(result) {
-    if (locked()) {error('Start a new reel before adding more films.');return;}
+    if (locked()) {error('Wait for the current export to finish before adding films.');return;}
     const picked = result.films;
     for (const film of picked) if (!films.some(f => f.id === film.id)) films.push(film);
     if (picked.length) addFilms(picked);
@@ -371,7 +378,7 @@
   document.addEventListener('dragenter', event => {
     if (!hasFiles(event)) return;
     event.preventDefault();dragDepth++;
-    $('file-drop').textContent = locked() ? 'Queue locked. Start a new reel to add films.' : 'Drop Theater .mov files to add them to your sequence';
+    $('file-drop').textContent = locked() ? 'An export is running. Add films when it finishes.' : 'Drop Theater .mov files to add them to your sequence';
     $('file-drop').hidden = false;
   });
   document.addEventListener('dragover', event => {
@@ -384,7 +391,7 @@
     event.preventDefault();clearDrop();
     const dropped = Array.from(event.dataTransfer?.files || []);
     if (!dropped.length) return;
-    if (locked()) {error('Queue locked. Start a new reel to add films.');return;}
+    if (locked()) {error('An export is running. Add films when it finishes.');return;}
     const reelId = draft.id;
     busy = true;renderSummary();renderLibrary();renderSequence();
     try {
@@ -404,18 +411,50 @@
     else if (draft?.signature) $('status').textContent = 'This job already saved films, so it keeps its folder. The new folder applies to your next reel.';
     renderJob();renderSummary();renderSequence();
   }).catch(error);
-  $('new-job').onclick = () => {draft = fresh(); batch.job = null; $('status').textContent = '';applyDraft(draft);persist();};
+  // Empties the sequence but keeps the export settings. A started job stays in the exports list.
+  $('clear-sequence').onclick = () => {
+    if (locked()) return;
+    if (draft?.signature && !batch.job) batch.job = structuredClone(draft);
+    draft = fresh(draft); $('status').textContent = '';applyDraft(draft);persist();
+  };
   async function start(plan) {
     busy = true;clearTimeout(saveTimer);renderSummary();
     try {if (saving) await saving;batch = await native('batch-start', {plan});applyDraft(batch.job || plan);$('status').textContent = ''; $('batch-job').scrollIntoView({behavior:'smooth',block:'nearest'});} catch (e) {error(e);} finally {busy = false;renderSummary();renderLibrary();renderSequence();}
   }
-  $('start-batch').onclick = () => {if(!draft.signature)readControls();if (highlightMode()) exportHighlights();else start(structuredClone(draft));};
+  // A finished job is exported again as a new job with the same films and settings.
+  $('start-batch').onclick = () => {if(draft.state === 'completed' && draft.signature)editableDraft();if(!draft.signature)readControls();if (highlightMode()) exportHighlights();else start(structuredClone(draft));};
   $('batch-retry').onclick = () => start(structuredClone(batch.job || draft));
   $('batch-cancel').onclick = async () => {try {$('batch-cancel').disabled = true;batch = await native('batch-cancel');renderJob();renderSummary();} catch (e) {error(e);} finally {$('batch-cancel').disabled = false;}};
   $('batch-open-folder').onclick = () => native('batch-open-folder').catch(error);
   $('pick').onclick = () => native('pick-film').catch(error);
   $('maps').onclick = () => native('pick-maps').then(refresh).catch(error);
-  $('movies').onclick = () => native('pick-movies').then(refresh).catch(error);
+  $('movies').onclick = () => native('pick-movies').then(() => {newFilmIds.clear();$('rescan-status').textContent = '';return refresh();}).catch(error);
+  function renderFolder() {
+    $('movies-path').textContent = moviesFolder || 'No Theater folder chosen';$('movies-path').title = moviesFolder;
+    $('rescan-library').disabled = !!libraryScan;$('rescan-library').classList.toggle('busy', !!libraryScan);
+    $('rescan-label').textContent = libraryScan ? 'Scanning…' : 'Rescan';
+  }
+  // Re-reads the chosen Theater folder (and recent films) without asking for the folder again.
+  function rescanLibrary(manual) {
+    if (libraryScan) return libraryScan;
+    const before = new Set(films.map(f => f.id));
+    if (manual) $('rescan-status').textContent = 'Looking for new films…';
+    libraryScan = native('catalog').then(catalog => {
+      films = catalog.films || [];artwork = catalog.artwork || artwork;moviesFolder = catalog.movies || '';libraryScannedAt = Date.now();
+      const added = films.filter(f => !before.has(f.id));
+      for (const film of added) newFilmIds.add(film.id);
+      if (added.length) $('rescan-status').textContent = `Found ${plural(added.length, 'new film')}.`;
+      else if (manual) $('rescan-status').textContent = 'No new films.';
+      renderLibrary();renderSequence();renderSummary();
+    }).catch(e => {$('rescan-status').textContent = 'Couldn’t read the Theater folder: ' + (e?.message || e);})
+      .finally(() => {libraryScan = null;renderFolder();});
+    renderFolder();
+    return libraryScan;
+  }
+  $('rescan-library').onclick = () => rescanLibrary(true);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'F5' && $('library-dialog').open) {event.preventDefault();rescanLibrary(true);}
+  });
   $('background-recording').onchange = event => {renderHero();native('background-recording-preference', {enabled:event.currentTarget.checked}).catch(error);};
   $('background-cancel').onclick = () => native('background-cancel').catch(error);
   $('background-open-folder').onclick = () => native('background-open-folder').catch(error);
@@ -616,24 +655,30 @@
   function receiveMonitoring(state) {
     monitoring = state;
     if (!monitorSaving) {
-      $('monitor-enabled').checked = !!state.settings?.enabled;
+      $('monitor-enabled').setAttribute('aria-checked', String(!!state.settings?.enabled));
       $('monitor-auto').checked = !!state.settings?.autoExport;
+      $('monitor-list').checked = !state.settings?.autoExport;
       $('monitor-minimum').value = String(state.settings?.minimumKills || 2);
       $('monitor-fps').value = String(state.settings?.frameRate === 120 ? 120 : 60);
       $('monitor-resolution').value = String(state.settings?.outputResolution || 1080);
       $('monitor-quality').value = state.settings?.outputQuality || 'high';
     }
-    $('monitor-resolution').disabled = monitorSaving;
-    $('monitor-quality').disabled = monitorSaving;
-    $('monitor-auto').disabled = monitorSaving || !$('monitor-enabled').checked;
-    $('monitor-enabled').disabled = monitorSaving;
-    $('monitor-minimum').disabled = monitorSaving;
-    $('monitor-fps').disabled = monitorSaving;
-    $('monitor-status').textContent = state.message || 'Monitoring is off.';
+    for (const id of ['monitor-enabled','monitor-auto','monitor-list','monitor-minimum','monitor-fps','monitor-resolution','monitor-quality']) $(id).disabled = monitorSaving;
+    const on = monitorOn();
+    $('monitor-power').classList.toggle('is-on', on);
+    $('monitor-settings').classList.toggle('is-off', !on);
+    $('monitor-state-text').textContent = on ? 'Auto clipping is on' : 'Auto clipping is off';
+    $('monitor-pill').textContent = on ? 'ON' : 'OFF';
+    const indicator = on ? 'Auto clipping is on' : 'Auto clipping is off';
+    $('auto-indicator').classList.toggle('on', on);$('auto-indicator').title = indicator;$('auto-indicator').setAttribute('aria-label', indicator);
+    $('monitor-status-text').textContent = state.message || (on ? 'Starting…' : 'Monitoring is off.');
     $('monitor-export-status').textContent = state.exportMessage || '';
     $('monitor-cancel').hidden = !state.running;
-    $('monitor-output').textContent = 'Save to: ' + (state.outputDirectory || 'your export folder');
+    $('monitor-output').textContent = state.outputDirectory || 'Your export folder';$('monitor-output').title = state.outputDirectory || '';
     maybeReloadClipFiles(state);
+    const clearable=(state.films||[]).filter(f=>f.state!=='exporting').length;
+    if(!clearable)disarmClear();
+    $('monitor-clear').disabled=!clearable;
     const filmsKey=JSON.stringify([state.settings?.enabled,state.films]);
     renderSavedHighlights();
     if(filmsKey===monitorFilmsKey)return;
@@ -672,15 +717,28 @@
     }
   }
   async function saveMonitoring() {
-    const settings={enabled:$('monitor-enabled').checked,autoExport:$('monitor-auto').checked,minimumKills:Number($('monitor-minimum').value),frameRate:Number($('monitor-fps').value),outputResolution:Number($('monitor-resolution').value),outputQuality:$('monitor-quality').value};
+    const settings={enabled:monitorOn(),autoExport:$('monitor-auto').checked,minimumKills:Number($('monitor-minimum').value),frameRate:Number($('monitor-fps').value),outputResolution:Number($('monitor-resolution').value),outputQuality:$('monitor-quality').value};
     monitorSaving=true;receiveMonitoring(monitoring);
     try{monitoring=await native('monitor-settings',settings);}catch(e){error(e);}
     finally{monitorSaving=false;receiveMonitoring(monitoring);}
   }
-  for(const id of ['monitor-enabled','monitor-auto','monitor-minimum','monitor-fps','monitor-resolution','monitor-quality'])$(id).onchange=saveMonitoring;
+  for(const id of ['monitor-auto','monitor-list','monitor-minimum','monitor-fps','monitor-resolution','monitor-quality'])$(id).onchange=saveMonitoring;
+  $('monitor-enabled').onclick=()=>{if(monitorSaving)return;$('monitor-enabled').setAttribute('aria-checked',String(!monitorOn()));saveMonitoring();};
   $('monitor-cancel').onclick=()=>native('monitor-cancel').then(receiveMonitoring).catch(error);
+  // Clear all asks once more on the button itself, and forgets the question after a few seconds.
+  var clearArmed=0;
+  function disarmClear(){clearTimeout(clearArmed);clearArmed=0;$('monitor-clear').textContent='Clear all';$('monitor-clear').classList.remove('danger');}
+  $('monitor-clear').onclick=()=>{
+    if(!clearArmed){
+      const count=(monitoring.films||[]).filter(f=>f.state!=='exporting').length;
+      $('monitor-clear').textContent=`Clear ${plural(count,'film')} from this list?`;$('monitor-clear').classList.add('danger');
+      clearArmed=setTimeout(disarmClear,4000);return;
+    }
+    disarmClear();native('monitor-clear').then(receiveMonitoring).catch(error);
+  };
   $('monitor-archive').onclick=()=>native('monitor-archive').catch(error);
-  $('monitor-output-folder').onclick=()=>native('batch-output-folder').then(refresh).catch(error);
+  $('monitor-output-folder').onclick=()=>native('autoclips-pick-folder').then(applyClipListing).catch(error);
+  $('monitor-output-open').onclick=()=>native('autoclips-folder').catch(error);
   $('monitor-map-folder').onclick=()=>native('pick-maps').then(refresh).catch(error);
 
   let clipFiles=[],clipFilesLoading=false,clipEditing=null,clipConfirming=null,clipPlaying=null;
@@ -723,8 +781,12 @@
     const list=$('clip-files-list');list.replaceChildren();
     if(clipFiles.length&&!shown.length)list.append(el('p','No clips match this filter.','fine clip-files-empty'));
     for(const file of shown){
-      const row=el('div',null,'clip-file');row.setAttribute('role','listitem');
-      const info=el('div',null,'clip-file-info');
+      // Same card as Record's saved highlights: map artwork, medal badge, map name.
+      const row=el('article',null,'clip-file saved-highlight-card');row.setAttribute('role','listitem');
+      const thumb=el('div',null,'saved-highlight-thumb'),artUrl=file.map?art(file.map,file):null;
+      if(artUrl)thumb.style.backgroundImage=`url("${artUrl}")`;
+      if(file.medal)thumb.append(el('span',file.medal,'saved-highlight-medal'));
+      const info=el('div',null,'saved-highlight-info clip-file-info');
       if(clipEditing===file.path){
         const input=document.createElement('input');input.className='clip-file-rename';input.value=file.name;input.maxLength=120;input.setAttribute('aria-label','New name for '+file.name);
         const save=async()=>{const name=input.value.trim();if(!name||name===file.name){clipEditing=null;renderClipFiles();return;}
@@ -732,11 +794,15 @@
         input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();save();}else if(e.key==='Escape'){clipEditing=null;renderClipFiles();}};
         const wrap=el('div',null,'clip-file-edit');wrap.append(input,el('span',file.extension,'fine'));info.append(wrap);
         const actions=el('div',null,'clip-file-actions');const ok=el('button','Save');ok.onclick=save;const cancel=el('button','Cancel');cancel.onclick=()=>{clipEditing=null;renderClipFiles();};
-        actions.append(ok,cancel);row.append(info,actions);list.append(row);setTimeout(()=>{input.focus();input.select();});continue;
+        actions.append(ok,cancel);info.append(actions);row.append(thumb,info);list.append(row);setTimeout(()=>{input.focus();input.select();});continue;
       }
-      info.append(el('strong',file.name+file.extension,'clip-file-name'));
-      const meta=[file.titleName,file.medal,file.map&&displayMap(file.map,file),file.durationSeconds?file.durationSeconds.toFixed(1)+' sec':null,formatBytes(file.size||0),new Date(file.modifiedUtc).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})].filter(Boolean).join(' · ');
-      info.append(el('p',meta,'fine'));if(file.exporting)info.append(el('p','Exporting…','fine clip-file-busy'));
+      const fileName=file.name+file.extension,heading=[file.map&&displayMap(file.map,file),file.medal].filter(Boolean).join(' · ');
+      info.append(el('strong',heading||fileName));
+      thumb.title='Play '+fileName;thumb.onclick=()=>playClip(file);
+      const meta=[file.titleName,file.durationSeconds?file.durationSeconds.toFixed(1)+' sec':null,formatBytes(file.size||0),new Date(file.modifiedUtc).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})].filter(Boolean).join(' · ');
+      info.append(el('p',meta,'fine'));
+      if(heading){const small=el('small',fileName,'clip-file-name');small.title=fileName;info.append(small);}
+      if(file.exporting)info.append(el('p','Exporting…','fine clip-file-busy'));
       const actions=el('div',null,'clip-file-actions');
       const act=(label,fn,cls)=>{const b=el('button',label,cls);b.onclick=fn;actions.append(b);return b;};
       if(clipConfirming===file.path){
@@ -750,7 +816,7 @@
         act('Show in folder',()=>native('autoclips-reveal',{path:file.path}).catch(error));
         act('Delete',()=>{clipConfirming=file.path;clipEditing=null;renderClipFiles();},'danger').disabled=!!file.exporting;
       }
-      row.append(info,actions);list.append(row);
+      info.append(actions);row.append(thumb,info);list.append(row);
     }
   }
   $('clip-files-search').oninput=renderClipFiles;

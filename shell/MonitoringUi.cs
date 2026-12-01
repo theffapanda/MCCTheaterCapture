@@ -43,7 +43,7 @@ internal sealed partial class ViewerWindow
     {
         settings = monitorSnapshot.Settings, message = monitorMessage, running = MonitorExportRunning,
         exportMessage = monitorExportMessage, activeHash = monitorActiveHash,
-        outputDirectory = Path.Combine(preferences.BatchOutputRoot, "Automatic clips"),
+        outputDirectory = AutoClipRoot,
         films = monitorSnapshot.Films.Where(f => f.State != "dismissed").OrderByDescending(f => f.FoundUtc).Select(f => new
         {
             f.Hash, f.Name, f.Title, titleName = FilmTitle.All.FirstOrDefault(t => t.Id == f.Title)?.DisplayName ?? "Halo 3", f.State, f.Message, f.FoundUtc, f.Warnings, f.OutputDirectory, f.ExportRequested,
@@ -128,7 +128,11 @@ internal sealed partial class ViewerWindow
                 OutputResolution = filmMonitor!.Data.Settings.OutputResolution, OutputQuality = filmMonitor.Data.Settings.OutputQuality, Mode = "separate", Options = film.Options,
                 FrameRate = film.Title == FilmTitle.Halo3.Id ? filmMonitor!.Data.Settings.FrameRate : 60,
                 SettingsIni = Program.SettingsIniPath(args), Clips = film.Clips, ContinueOnError = false };
-            plan.OutputDirectory = Path.Combine(preferences.BatchOutputRoot, "Automatic clips", film.FoundUtc.ToLocalTime().ToString("yyyy-MM-dd-HHmmss") + "-" + film.Hash[..12]);
+            // Every automatic clip lands in the one save folder under a readable name; scratch files
+            // and clip manifests stay with the job in the app's own data.
+            plan.OutputDirectory = AutoClipRoot;
+            plan.WorkDirectory = Path.Combine(MonitorRoot, "Jobs", plan.Id, "work");
+            plan.FilePrefix = film.FoundUtc.ToLocalTime().ToString("yyyy-MM-dd HHmm") + " " + FilmTitle.FromId(film.Title).DisplayName + (film.Clips.FirstOrDefault()?.Map is { Length: > 0 } map ? " " + map : "");
             string checkpoint = Path.Combine(MonitorRoot, "Jobs", plan.Id, "job.json");
             HighlightRecording.Save(checkpoint, plan);
             film.JobPath = checkpoint; film.OutputDirectory = plan.OutputDirectory;
@@ -225,6 +229,13 @@ internal sealed partial class ViewerWindow
             {
                 Directory.CreateDirectory(filmMonitor.Archive);
                 Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true, ArgumentList = { filmMonitor.Archive } });
+            }
+            else if (type == "monitor-clear")
+            {
+                // Clears the activity list only: archived films and exported clips stay on disk,
+                // and a dismissed film is not ingested again. The running export is left alone.
+                foreach (var film in filmMonitor.Data.Films.Where(f => f.State is not ("exporting" or "dismissed")))
+                { film.State = "dismissed"; film.ExportRequested = false; film.Message = "Dismissed; original film preserved"; }
             }
             else
             {

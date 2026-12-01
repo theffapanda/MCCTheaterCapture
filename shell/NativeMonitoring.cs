@@ -71,7 +71,7 @@ internal sealed partial class ViewerWindow
             nativeMonitorMinimum.SelectedIndex = monitorSnapshot.Settings.MinimumKills - 2;
             nativeMonitorResolution.SelectedIndex = Array.IndexOf(NativeMonitorResolutions, monitorSnapshot.Settings.OutputResolution);
             nativeMonitorQuality.SelectedIndex = Array.IndexOf(NativeMonitorQualities, monitorSnapshot.Settings.OutputQuality);
-            nativeMonitorStatus.Text = monitorMessage + "\n" + monitorExportMessage + "\nSave to: " + System.IO.Path.Combine(preferences.BatchOutputRoot, "Automatic clips");
+            nativeMonitorStatus.Text = monitorMessage + "\n" + monitorExportMessage + "\nSave to: " + AutoClipRoot;
             string? selected = (nativeMonitorFilms.SelectedItem as MonitoredFilm)?.Hash;
             var films = monitorSnapshot.Films.Where(f => f.State != "dismissed").OrderByDescending(f => f.FoundUtc).Take(100).ToArray();
             nativeMonitorFilms.ItemsSource = films; nativeMonitorFilms.SelectedItem = films.FirstOrDefault(f => f.Hash == selected);

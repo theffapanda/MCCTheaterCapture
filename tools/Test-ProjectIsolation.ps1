@@ -48,7 +48,7 @@ while ($pending.Count) {
         if ($entry.LinkType -in @('SymbolicLink','Junction')) { $failures.Add("Source link is not portable: $($entry.FullName)"); continue }
         if ($entry.PSIsContainer) {
             $vendored = (Relative-Path $entry.FullName).StartsWith('deps/',[StringComparison]::OrdinalIgnoreCase)
-            if ($entry.Name -notin @('.git','bin','obj','dist','UserData','.vs','artifacts') -or $vendored) { $pending.Push($entry.FullName) }
+            if ($entry.Name -notin @('.git','.claude','bin','obj','dist','UserData','.vs','artifacts') -or $vendored) { $pending.Push($entry.FullName) }
         } else { $sourceFiles.Add($entry) }
     }
 }

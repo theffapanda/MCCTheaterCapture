@@ -8,6 +8,7 @@
 !/NuGet.Config
 !/build.ps1
 !/package.ps1
+!/build-single.ps1
 !/Launch.ps1
 !/Record-Film.ps1
 

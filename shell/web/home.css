@@ -55,3 +55,44 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:32px;padding:0 3
 @media(max-width:650px){html{scroll-padding-top:150px}.auto-page{margin:22px 18px 28px}.clip-files-heading{flex-direction:column;align-items:stretch}.clip-files-tools{flex-wrap:wrap}.clip-files-tools input{flex:1 1 100%}.clip-file{flex-direction:column;align-items:stretch}.clip-file-actions{justify-content:flex-start}}
 .clip-files{margin-top:20px;padding:18px 20px 20px;border:1px solid #ffffff1f;border-radius:10px;background:rgba(16,24,25,.9)}.clip-files-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:12px}.clip-files-heading h2{margin:0 0 4px;font-size:18px}.clip-files-heading .fine{margin:0}.clip-files-tools{display:flex;gap:8px;align-items:center}.clip-files-tools input{width:220px;min-width:0}.clip-files-list{max-height:380px;overflow-y:auto;border:1px solid #ffffff17;border-radius:8px;background:#0c1311;scrollbar-width:thin}.clip-files-empty{padding:14px;margin:0}.clip-file{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 14px;border-bottom:1px solid #ffffff12}.clip-file:last-child{border-bottom:0}.clip-file:hover{background:#ffffff08}.clip-file-info{min-width:0;flex:1}.clip-file-info p{margin:3px 0 0}.clip-file-name{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.clip-file-busy{color:var(--gold)}.clip-file-edit{display:flex;align-items:center;gap:6px}.clip-file-rename{flex:1;min-width:0}.clip-file-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.clip-file-actions button{font-size:12px;padding:5px 10px}.clip-file-actions .danger{color:#f0a49a;border-color:#f0a49a55}.clip-file-actions .danger:hover:not(:disabled){background:#f0a49a1f}
 .clip-player{margin-bottom:12px;padding:12px;border:1px solid #ffffff17;border-radius:8px;background:#0c1311}.clip-player-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.clip-player-heading strong{min-width:0;flex:1}.clip-player video{display:block;width:100%;max-height:min(60vh,540px);background:#000;border-radius:6px}.clip-player p{margin:8px 0 0}.clip-file.playing{background:#ffffff0d;box-shadow:inset 3px 0 0 var(--gold)}@media(max-width:650px){.clip-player-heading{flex-direction:column;align-items:stretch}}
+.library-folder{display:grid;gap:7px;margin-bottom:14px}.library-folder .fine{margin:0;min-height:1em}
+.folder-row{display:flex;gap:8px;align-items:center;min-width:0}
+.folder-path{flex:1;min-width:0;font:12px 'Cascadia Mono',Consolas,monospace;padding:8px 10px;border:1px solid #ffffff14;border-radius:6px;background:#ffffff06;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.folder-row button{font-size:11px;white-space:nowrap}
+.rescan{border-color:#e7bb7255;color:var(--gold)}.rescan:hover:enabled{border-color:var(--gold);background:#e7bb7214}
+.rescan-icon{display:inline-block}.rescan.busy .rescan-icon{animation:rescan-spin .8s linear infinite}
+@keyframes rescan-spin{to{transform:rotate(360deg)}}
+.film.fresh{border-color:#e7bb7266;background:#e7bb720d}
+.film-new{font-size:9px;font-weight:800;letter-spacing:1.3px;color:#1a1408;background:var(--gold);border-radius:3px;padding:2px 5px;margin-left:8px;vertical-align:2px}
+.monitor-power{display:flex;align-items:center;gap:16px;margin:14px 0 4px;padding:14px 16px;border:1px solid var(--line);border-radius:9px;background:#ffffff06;transition:background .2s,border-color .2s}
+.monitor-power.is-on{background:#7fd19b1c;border-color:#7fd19b55}
+.power-switch{position:relative;flex:none;width:58px;height:32px;padding:0;border-radius:999px;border:1px solid #ffffff40;background:#ffffff14;transition:background .2s,border-color .2s}
+.power-switch:after{content:'';position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#d9ddd9;transition:transform .2s,background .2s}
+.power-switch[aria-checked=true]{background:#7fd19b;border-color:#7fd19b}
+.power-switch[aria-checked=true]:after{transform:translateX(26px);background:#0c1a12}
+.power-switch:hover:enabled{background:#ffffff22}.power-switch[aria-checked=true]:hover:enabled{background:#93dcac;border-color:#93dcac}
+.power-text{display:grid;gap:3px;min-width:0}
+.power-state{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:17px;font-weight:650}
+.power-pill{font-size:10px;font-weight:800;letter-spacing:1.6px;padding:3px 8px;border-radius:999px;background:#ffffff14;color:#8b938e}
+.is-on .power-pill{background:#7fd19b;color:#0c1a12}
+.monitor-power .fine{margin:0;display:flex;align-items:center;gap:7px}
+.power-live{display:none;flex:none;width:8px;height:8px;border-radius:50%;background:#7fd19b;animation:power-pulse 1.8s infinite}
+.is-on .power-live{display:inline-block}
+@keyframes power-pulse{0%{box-shadow:0 0 0 0 #7fd19b88}70%,100%{box-shadow:0 0 0 8px #7fd19b00}}
+.monitor-settings{transition:opacity .2s;margin-top:14px}.monitor-settings.is-off{opacity:.5}
+.monitor-action{grid-template-columns:repeat(2,minmax(0,150px));margin-bottom:4px}
+nav .nav-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-left:7px;vertical-align:1px;background:#8b938e}
+nav .nav-dot.on{background:#7fd19b}
+@media(prefers-reduced-motion:reduce){.power-live,.rescan.busy .rescan-icon{animation:none}.monitor-power,.power-switch,.power-switch:after,.monitor-settings{transition:none}}
+#monitor-clear.danger{color:#f0a49a;border-color:#f0a49a55}#monitor-clear.danger:hover:not(:disabled){background:#f0a49a1f}
+.monitor-save{margin:14px 0 0}
+.clip-files-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;max-height:none;overflow:visible;border:0;background:none}
+.clip-files-list .clip-files-empty{grid-column:1/-1;padding:0}
+.clip-file.saved-highlight-card{display:block;padding:0;border:1px solid #ffffff24}
+.clip-file.saved-highlight-card:hover{background:#111a17;border-color:#ffffff45}
+.clip-file.saved-highlight-card.playing{background:#111a17;box-shadow:0 0 0 2px var(--gold)}
+.clip-file .saved-highlight-thumb{cursor:pointer}
+.clip-file .clip-file-info{min-width:0}
+.clip-file small.clip-file-name{font-size:11px;color:var(--muted)}
+.clip-file .clip-file-actions{justify-content:flex-start;margin-top:2px}
+.clip-file .clip-file-actions button{font-size:11px;padding:5px 9px}

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -52,12 +53,22 @@ std::string Hash(HMODULE module) {
 bool Read(const void* from,void* to,size_t size){SIZE_T got=0;return ReadProcessMemory(GetCurrentProcess(),from,to,size,&got)&&got==size;}
 void Jump(BYTE* output,uintptr_t target){const BYTE opcode[]{0xFF,0x25,0,0,0,0};std::memcpy(output,opcode,6);std::memcpy(output+6,&target,8);}
 bool Fail(const char* reason){if(logEvent)logEvent("native_title_hud_error",reason);return false;}
+// End-of-game screen record in .data, found by diffing four Steam-build films
+// (two per title). It stays zero during play; when the Game Over panel opens it
+// becomes {id, id+1, 1}: H2A {21,22,1}, H4 {25,26,1}. Store builds are unverified.
+BYTE* gameOverRecord=nullptr;
+std::atomic<bool> gameOverLogged{false};
 }
 bool InitializeTitleHud(HMODULE module,const char* title,void(*logger)(const char*,const char*)) {
     std::lock_guard<std::mutex> lock(initialization);logEvent=logger;
-    const auto* descriptor=module?NativeTitleByHash(Hash(module)):nullptr;
+    const auto hash=module?Hash(module):std::string{};
+    const auto* descriptor=module?NativeTitleByHash(hash):nullptr;
     if(!descriptor||descriptor->Halo3()||!title||std::strcmp(title,descriptor->folder))return Fail("Title HUD engine identity rejected");
     if(owner)return owner==module&&TitleHudHiddenForCapture();
+    if(hash==descriptor->steamHash){
+        if(descriptor->settingsIndex==4)gameOverRecord=reinterpret_cast<BYTE*>(module)+0x10019B4;
+        else if(descriptor->settingsIndex==3)gameOverRecord=reinterpret_cast<BYTE*>(module)+0x100FACC;
+    }
     const bool reach=descriptor->settingsIndex==6;
     const size_t rva=reach?0x2EEB94:descriptor->settingsIndex==3?0x3D8324:0x3D9AB0;
     // Exact complete instructions. Reach's prologue is position-independent;
@@ -111,6 +122,13 @@ bool InitializeTitleHud(HMODULE module,const char* title,void(*logger)(const cha
 }
 bool TitleHudHiddenForCapture(){if(!owner||!hidden||exposed||!site)return false;std::vector<BYTE> actual(installed.size());std::array<BYTE,5> timelineActual{};return Read(site,actual.data(),actual.size())&&actual==installed&&(!timelineSite||(Read(timelineSite,timelineActual.data(),5)&&timelineActual==timelineInstalled));}
 void SetTitlePlayerNameVisible(bool visible){if(visible)exposed=true;hidden=!visible;}
+bool TitleGameOverPanelShown(){
+    if(!gameOverRecord)return false;
+    uint32_t value[3]{};if(!Read(gameOverRecord,value,sizeof(value)))return false;
+    const bool shown=value[0]!=0&&value[1]==value[0]+1&&value[2]==1;
+    if(shown&&!gameOverLogged.exchange(true)&&logEvent)logEvent("native_title_end_scoreboard","Game Over panel detected; holding Back to open the full scoreboard");
+    return shown;
+}
 std::string TitleHudStatus(){return "suppressedRequests="+std::to_string(suppressed.load())+" verified="+std::to_string(TitleHudHiddenForCapture());}
 
 

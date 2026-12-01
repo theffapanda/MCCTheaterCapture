@@ -26,6 +26,9 @@ struct ReplayHostEnvironment
     void (*endFrame)(IDXGISwapChain*, unsigned int*) = nullptr;
     void (*gameState)(int) = nullptr;
     void (*nativeMessage)(int, const void*) = nullptr;
+    // Optional: true while the host should hold the controller Back button
+    // (the retail "show scores" binding) for player 0.
+    bool (*holdBack)() = nullptr;
 };
 
 // The environment and returned object must outlive all native engine threads.
