@@ -34,7 +34,7 @@ struct FreeType {
  int(*DoneFace)(void*)=nullptr;
 } ft;
 struct Asset {const char* name;uint64_t offset;uint32_t size;const char* hash;std::vector<unsigned char> bytes;};
-std::array<Asset,13> assets={{
+std::array<Asset,17> assets={{
  {"Conduit",10319640576ull,70440,"59939819d1a9133171e8683a598965f84893a4f193e215a150b1821074855601",{}},
  {"Larabie",10346969088ull,44360,"52dd24f102fbffc8bb0ef87abf1e80c01b94bae4b872f6cfc2d808bc2c311d35",{}},
  {"Fixedsys",10337433600ull,575668,"6ee0f3573bc5e33e93b616ef6282f49bc0e227a31aa753ac76ed2e3f3d02056d",{}},
@@ -49,7 +49,15 @@ std::array<Asset,13> assets={{
  {"ArameNumbers",10295939072ull,35900,"82e54e1e1e3069209c791ec3de4964d9d621d7579947dec5036b2c513cd08ac1",{}},
  {"Baksheesh",10304768000ull,66936,"f9797aa36ff97647ab60b9455249ab73dd62a230a2f89f477c8c5f016b0e047a",{}},
  {"BaksheeshBold",10295977984ull,66448,"7c25282137b83ee65a2886449fe276422e5c5b635c3761e4faeeac3b0f880199",{}},
- {"BaksheeshThin",10317221888ull,66504,"004762c686e9fcfb2da61f04148ba1b2bdc4e00392b15d60de3b1b5f3c9331ba",{}}
+ {"BaksheeshThin",10317221888ull,66504,"004762c686e9fcfb2da61f04148ba1b2bdc4e00392b15d60de3b1b5f3c9331ba",{}},
+ // H4's HUD, kill feed, medals and scoreboards use the Arame typefaces. MCC's
+ // composite font /Game/UI/Shared/Fonts/GameFonts/F_GameFonts maps each engine
+ // typeface name to these default faces (FF_0Arame_regular, FF_0Arame-RegularW,
+ // FF_0ArameTH, FF_0Arame_stencil).
+ {"Arame",10295869440ull,20520,"d82eda86377ad79a877d78e2b6ea2635f3c1b9a17a14fcf0cc28b3b421055212",{}},
+ {"ArameW",10295846912ull,20612,"923c02b06de764ff4f996b5081bfe8892aa9e3d2d228107ad5197ecc51ccb8d9",{}},
+ {"ArameThin",10295914496ull,21900,"70e3bbf08c1b42e6cc4e088d2ec55a8f03e52ef278aad96a51c0fceb4ea01a64",{}},
+ {"ArameStencil",10295891968ull,20504,"7f58d2cdf17b4d3df47a3433b15195c5b0d5b6af84eb9773ae9388092f5b8c91",{}}
 }};
 struct Face {void* value=nullptr;uint16_t ascent=0,descent=0;float scale=1;};
 std::recursive_mutex mutex;std::map<std::string,Face> faces;std::set<std::string> reported;
@@ -127,7 +135,7 @@ bool InitializeNativeFontAssets(const wchar_t* mccRoot,void(*logger)(const char*
    input.read(reinterpret_cast<char*>(asset.bytes.data()),asset.size);
    if(!input||Hash(asset.bytes.data(),asset.bytes.size())!=asset.hash){Log(std::string("Installed font identity mismatch: ")+asset.name);return false;}
  }
- ready=true;Log("Verified thirteen installed MCC font assets; FreeType2.13.2; no Windows font substitutions");
+ ready=true;Log("Verified seventeen installed MCC font assets; FreeType2.13.2; no Windows font substitutions");
  struct Expected {wchar_t code;int width,height,left,top,advance;};
  constexpr Expected checks[]={{L'R',28,45,6,45,36},{L'X',29,45,2,45,33},{L'Q',27,54,6,45,39}};
  uint16_t ascent=0,descent=0;
