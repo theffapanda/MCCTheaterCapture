@@ -1,7 +1,10 @@
 #include "NativeGameTitle.h"
 #include "NativeTitleTiming.h"
 #include "NativePlaybackTiming.h"
+#include "NativeLookBlend.h"
 #include <bcrypt.h>
+#include <cmath>
+#include <intrin.h>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -48,6 +51,23 @@ FrameTime originalFrameTime = nullptr;
 // Rendered export frames per native 60 Hz tick. At 2 (120 fps) the engine renders one
 // interpolated frame between consecutive ticks; the per-frame tick budget stays capped at one.
 std::atomic<int> framesPerTick{1};
+// 120 fps look-direction blend. The engine interpolates positions between the previous and the
+// current tick (TLS 0x88: +0 current snapshot index, +4 tick fraction), but a film's first-person
+// look direction changes only on ticks, so turning stayed at 60 Hz. After the native observer
+// update, blend the observer basis between the last two ticks by the same fraction.
+using ObserverUpdate=void(*)(float);
+ObserverUpdate originalObserverUpdate=nullptr;
+HMODULE observerModule=nullptr;
+NativeLookBlend lookBlend;
+void ObserverUpdateHook(float seconds){
+    originalObserverUpdate(seconds);
+    if(!frameStep.load()||framesPerTick.load()!=2||!observerModule)return;
+    auto* base=reinterpret_cast<BYTE*>(observerModule);const DWORD index=*reinterpret_cast<DWORD*>(base+0xA39F9C);
+    auto* tls=reinterpret_cast<BYTE*>(reinterpret_cast<void**>(__readgsqword(0x58))[index]);if(!tls)return;
+    // TLS 0x88: interpolation state; TLS 0x578: observers, with user zero's final forward/up at +0x144.
+    auto* interpolation=*reinterpret_cast<BYTE**>(tls+0x88);auto* observer=*reinterpret_cast<BYTE**>(tls+0x578);
+    if(interpolation&&observer)lookBlend.Apply(reinterpret_cast<float*>(observer+0x144),interpolation);
+}
 float ExportFrameTime() {
     const float elapsed = originalFrameTime();
     if(warming.load()){
@@ -179,10 +199,10 @@ bool InitializeNativePlaybackTiming(HMODULE module, void (*logger)(const char*, 
     return true;
 }
 
-void SetNativeExportFramesPerTick(int frames){framesPerTick=frames==2?2:1;}
+void SetNativeExportFramesPerTick(int frames){framesPerTick=frames==2?2:1;SetTitleExportFramesPerTick(frames);}
 void EnableNativeFrameStep(bool enabled) {
     if(NativeTitleTimingActive()){EnableTitleFrameStep(enabled);return;}
-    frameCredit=false;frameSteps=0;
+    frameCredit=false;frameSteps=0;lookBlend.Reset();
     if(framePacing)*framePacing=enabled?0:originalPacing;
     frameStep = enabled;
 }
@@ -267,6 +287,14 @@ bool InitializeNativeFrameStep(HMODULE module, void (*logger)(const char*, const
     std::memcpy(bridge,jump,sizeof(jump));
     const auto target = reinterpret_cast<uintptr_t>(&ExportFrameTime);
     std::memcpy(bridge+6,&target,sizeof(target));
+    // Main-loop observer update (B2AF2: call 17E608), wrapped for the 120 fps look-direction blend.
+    auto* observerSite=reinterpret_cast<BYTE*>(module)+0xB2AF2;
+    constexpr std::array<BYTE,8> observerSignature{0xE8,0x11,0xBB,0x0C,0x00,0x0F,0x28,0xC6};
+    std::array<BYTE,8> observerObserved{};
+    const bool observerKnown=ImageRegion(module,observerSite,8,true)&&Read(observerSite,observerObserved.data(),8)&&observerObserved==observerSignature;
+    std::memcpy(bridge+64,jump,sizeof(jump));
+    const auto observerTarget=reinterpret_cast<uintptr_t>(&ObserverUpdateHook);
+    std::memcpy(bridge+70,&observerTarget,sizeof(observerTarget));
     auto* budgetBridge=bridge+128;
     // eax = (xmm8 > 0) ? 1 : 0; ebx = min(ebx,eax). The following
     // original cmp restores the flags required by the native continuation.
@@ -305,6 +333,15 @@ bool InitializeNativeFrameStep(HMODULE module, void (*logger)(const char*, const
     const BOOL budgetFlushed=FlushInstructionCache(GetCurrentProcess(),budgetSite,5);
     const BOOL budgetRestored=VirtualProtect(budgetSite,5,protection,&ignored);
     if(!budgetFlushed||!budgetRestored)return Fail(logger,"Cannot finalize frame-step tick budget",GetLastError());
+    if(observerKnown){
+        const auto observerRelative=static_cast<int32_t>((bridge+64)-(observerSite+5));
+        if(VirtualProtect(observerSite,5,PAGE_EXECUTE_READWRITE,&protection)){
+            originalObserverUpdate=reinterpret_cast<ObserverUpdate>(reinterpret_cast<BYTE*>(module)+0x17E608);observerModule=module;
+            std::memcpy(observerSite+1,&observerRelative,4);
+            FlushInstructionCache(GetCurrentProcess(),observerSite,5);VirtualProtect(observerSite,5,protection,&ignored);
+            if(logger)logger("native_look_blend_ready","Observer basis blended between film ticks for 120 fps export");
+        }
+    }else if(logger)logger("native_look_blend_unavailable","Observer update context changed; 120 fps turns stay at the 60 Hz tick rate");
     if(logger)logger("native_frame_step_ready","Main-loop delta is exactly 1/60 second per rendered export frame; private pinned image only");
     return true;
 }

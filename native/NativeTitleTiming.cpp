@@ -1,9 +1,11 @@
 #include "NativeTitleTiming.h"
 #include "NativeGameTitle.h"
+#include "NativeLookBlend.h"
 #include <bcrypt.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -26,6 +28,11 @@ struct Descriptor {
     std::array<BYTE,16> budgetSignature;
     std::array<BYTE,13> queueSignature;
     std::array<BYTE,12> cursorSignature;
+    // 120 fps look-direction blend: engine TLS index global, TLS slots of the interpolation state
+    // (+0 current snapshot index, +4 tick fraction) and of the observers, the call inside the observer
+    // update that fetches the camera command (with its target), and the commanded forward vector (up
+    // follows) in observer zero.
+    size_t tlsIndex,interpolationTls,observerTls,observerCall,observerFunction,observerForward;
 };
 constexpr Descriptor descriptors[]{
  {"haloreach",
@@ -34,21 +41,24 @@ constexpr Descriptor descriptors[]{
   {0xF3,0x41,0x0F,0x2C,0xC0,0x3B,0xD8,0x0F,0x4F,0xD8,0x41,0x0F,0x28,0xF9,0x4A,0x8B,0x0C,0x2E},
   {0x44,0x38,0xA4,0x24,0xA8,0,0,0,0x74,0x48,0x44,0x38,0x25,0x0E,0x22,0xDB},
   {0xE8,0x6A,0x07,0,0,0x8B,0x9C,0x24,0xB8,0,0,0,0xEB},
-  {0x8B,0x0D,0xE9,0xDB,0x6F,0x02,0x8B,0x05,0x03,0x28,0x73,0x02}},
+  {0x8B,0x0D,0xE9,0xDB,0x6F,0x02,0x8B,0x05,0x03,0x28,0x73,0x02},
+  0xC17B18,0x70,0x688,0x344E0,0xC7F98,0x2C},
  {"halo4",
   0x60E5E,0x5EE60,0xA078D,7,4,0xA07DC,0xA0824,0xA10F4,0xA070D,0x293ED28,0xED4618,true,
   {0xE8,0xFD,0xDF,0xFF,0xFF,0x44,0x0F,0x28,0xC0,0x48,0x8D,0x0D,0xBA,0xD0,0x8D,0x02},
   {0xF3,0x0F,0x2C,0xC6,0x44,0x3B,0xD0,0x44,0x0F,0x4F,0xD0,0xEB,0x05,0xBB,0x90,0,0,0},
   {0x44,0x38,0xAC,0x24,0xA8,0,0,0,0x74,0x4D,0x44,0x38,0x2D,0xC3,0xC1,0x7D},
   {0xE8,0xCB,0x08,0,0,0x44,0x8B,0x94,0x24,0xB8,0,0,0},
-  {0x8B,0x0D,0x15,0xE6,0x89,0x02,0x8B,0x05,0x9F,0xB8,0xA1,0x02}},
+  {0x8B,0x0D,0x15,0xE6,0x89,0x02,0x8B,0x05,0x9F,0xB8,0xA1,0x02},
+  0x1057218,0x78,0x680,0x611AA,0x1260D8,0x2C},
  {"groundhog",
   0x60BAE,0x5EAF0,0x9F289,7,4,0x9F2D8,0x9F320,0x9FBFC,0x9F209,0x136635C,0xEC60C8,true,
   {0xE8,0x3D,0xDF,0xFF,0xFF,0x44,0x0F,0x28,0xC0,0x48,0x8D,0x0D,0xFA,0x40,0x30,0x01},
   {0xF3,0x0F,0x2C,0xC6,0x44,0x3B,0xD0,0x44,0x0F,0x4F,0xD0,0xEB,0x05,0xBB,0x90,0,0,0},
   {0x44,0x38,0xAC,0x24,0xA8,0,0,0,0x74,0x4D,0x44,0x38,0x2D,0x07,0x01,0x25},
   {0xE8,0xD7,0x08,0,0,0x44,0x8B,0x94,0x24,0xB8,0,0,0},
-  {0x8B,0x0D,0x4D,0x71,0x2C,0x01,0x8B,0x05,0x23,0x3B,0x44,0x01}}
+  {0x8B,0x0D,0x4D,0x71,0x2C,0x01,0x8B,0x05,0x23,0x3B,0x44,0x01},
+  0x1049118,0x78,0x680,0x60EFA,0x1259CC,0x2C}
 };
 std::mutex initialization;
 HMODULE selectedModule=nullptr;
@@ -57,6 +67,9 @@ bool installed=false,installedFrameStep=false;
 std::atomic<bool> stepping{false},credit{false};
 std::atomic<uint64_t> steps{0};
 std::atomic<int> allowedBudget{0};
+// Rendered export frames per 60 Hz tick. At 2 (120 fps) each step is 1/120 s; the engine's own
+// accumulator then runs a tick on every second frame and interpolates the frame between.
+std::atomic<int> stepsPerTick{1};
 // Forward warm-up for ranged captures: the timer reports ten ticks per frame and both
 // budget paths are bounded by the ticks remaining, so the film cursor stops exactly on
 // the target. The last settleTicks render one frame per tick, as ordinary playback does,
@@ -188,7 +201,30 @@ float ExportFrameTime() {
     }
     const bool advance=credit.exchange(false);allowedBudget=advance?1:0;budgetCeiling=advance?1:0;
     if(advance)++steps;
-    return advance?1.0f/60.0f:0.0f;
+    return advance?1.0f/(60.0f*static_cast<float>(stepsPerTick.load())):0.0f;
+}
+// 120 fps look-direction blend. The engines interpolate positions between the previous and the
+// current tick, but a film's first-person look direction changes only on ticks, so turning stayed
+// at 60 Hz. After the native observer update, blend the observer basis between the last two ticks
+// by the engine's own tick fraction.
+using ObserverUpdate=void(*)(float);
+ObserverUpdate realObserverUpdate=nullptr;
+size_t observerForward=0;
+NativeLookBlend lookBlend;
+void ObserverUpdateHook(float seconds){
+    // The observer derives the final camera from the director's camera command, reached through
+    // the pointer at observer+0x10. Blending the command before the native update means the engine
+    // itself computes the blended camera; nothing is rewritten after the fact, so the render
+    // thread can never read an unblended basis.
+    if(stepping.load()&&stepsPerTick.load()==2&&selected&&observerForward){
+        auto* base=reinterpret_cast<BYTE*>(selectedModule);const DWORD index=*reinterpret_cast<DWORD*>(base+selected->tlsIndex);
+        if(auto* tls=reinterpret_cast<BYTE*>(reinterpret_cast<void**>(__readgsqword(0x58))[index])){
+            auto* interpolation=*reinterpret_cast<BYTE**>(tls+selected->interpolationTls);auto* observer=*reinterpret_cast<BYTE**>(tls+selected->observerTls);
+            auto* command=observer?*reinterpret_cast<BYTE**>(observer+0x10):nullptr;
+            if(interpolation&&command&&observerForward)lookBlend.Apply(reinterpret_cast<float*>(command+observerForward),interpolation);
+        }
+    }
+    realObserverUpdate(seconds);
 }
 void ExportQueueBudget(float seconds,int maximum,int* ticks,bool* limited) {
     realQueueBudget(seconds,maximum,ticks,limited);
@@ -249,6 +285,7 @@ bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger
         if(!bridge)return Fail(logger,"Cannot allocate nearby title timing bridge");
         AbsoluteJump(bridge,reinterpret_cast<uintptr_t>(&ExportFrameTime));
         AbsoluteJump(bridge+64,reinterpret_cast<uintptr_t>(&ExportQueueBudget));
+        AbsoluteJump(bridge+256,reinterpret_cast<uintptr_t>(&ObserverUpdateHook));
         auto* budget=bridge+128;size_t at=0;
         // r11d = (original elapsed xmm9 > 0) ? 1 : 0. r11 is dead
         // throughout this native calculation until its epilogue. Preserve eax,
@@ -272,6 +309,14 @@ bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger
         if(!Relative(base+d.timerCall,bridge,0xE8,5,timerPatch)||!Relative(base+d.budgetSite,budget,0xE9,8,budgetPatch)||!Relative(base+d.queueCall,bridge+64,0xE8,5,queuePatch)){
             VirtualFree(bridge,0,MEM_RELEASE);return Fail(logger,"Title timing bridge displacement rejected");}
         add(d.timerCall,timerPatch);if(frameStepped||ranged){add(d.budgetSite,budgetPatch);add(d.queueCall,queuePatch);}
+        if(frameStepped){
+            // Optional: without it a 120 fps export still works, with turns at the 60 Hz tick rate.
+            std::array<BYTE,5> expected{0xE8},observed{};const int32_t native=static_cast<int32_t>(static_cast<int64_t>(d.observerFunction)-static_cast<int64_t>(d.observerCall+5));std::memcpy(expected.data()+1,&native,4);
+            std::vector<BYTE> observerPatch;
+            if(Region(module,base+d.observerCall,5,true)&&Read(base+d.observerCall,observed.data(),5)&&observed==expected&&Relative(base+d.observerCall,bridge+256,0xE8,5,observerPatch)){
+                add(d.observerCall,observerPatch);realObserverUpdate=reinterpret_cast<ObserverUpdate>(base+d.observerFunction);observerForward=d.observerForward;
+            }else if(logger)logger("native_title_look_blend_unavailable",d.title);
+        }
         realFrameTime=reinterpret_cast<FrameTime>(base+d.timerFunction);realQueueBudget=reinterpret_cast<QueueBudget>(base+d.queueFunction);
         framePacing=reinterpret_cast<DWORD*>(base+d.pacing);
     }
@@ -289,7 +334,7 @@ bool InitializeTitlePlaybackTiming(HMODULE module,const char* title,void(*logger
 void EnableTitleFrameStep(bool enabled) {
     if(!installedFrameStep)return;
     if(!enabled&&!stepping)return;
-    credit=false;allowedBudget=0;steps=0;
+    credit=false;allowedBudget=0;steps=0;lookBlend.Reset();
     if(framePacing){if(enabled&&!stepping)originalPacing=*framePacing;*framePacing=enabled?0:originalPacing;}
     stepping=enabled;
 }
@@ -319,6 +364,7 @@ void EnableTitleWarmup(bool enabled){
     // thread cannot run an unbounded frame between the two. Pacing stays released.
     credit=false;allowedBudget=0;steps=0;stepping=true;warming=false;
 }
+void SetTitleExportFramesPerTick(int frames){stepsPerTick=frames==2?2:1;}
 uint64_t TitleExportStepCount(){return steps.load();}
 bool TitleFrameStepEnabled(){return stepping.load();}
 bool NativeTitleTimingActive(){return selectedModule&&selected;}

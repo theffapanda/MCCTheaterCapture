@@ -37,7 +37,7 @@ internal sealed class BackgroundRecording : IDisposable
     private readonly int fov;
     private readonly bool isolatedAudioPass;
     private readonly int startTick;
-    // Output video frame rate. 120 renders one interpolated frame between each pair of 60 Hz film ticks (Halo 3 only).
+    // Output video frame rate. 120 renders one interpolated frame between each pair of 60 Hz film ticks.
     private readonly int frameRate;
     private int FramesPerTick=>frameRate/60;
     private readonly double? recordSeconds;
@@ -65,7 +65,6 @@ internal sealed class BackgroundRecording : IDisposable
         isolatedAudioPass=title==FilmTitle.Halo4||title==FilmTitle.Halo2A;
         if(startTick<0||startTick>0&&(!recordSeconds.HasValue||recordSeconds<=0))throw new IOException("Ranged captures need a valid start tick and duration.");
         if(frameRate is not (60 or 120))throw new IOException("Choose 60 or 120 fps.");
-        if(frameRate==120&&title!=FilmTitle.Halo3)throw new IOException("120 fps export is available for Halo 3 films only.");
         Directory.CreateDirectory(sessionDirectory);
         var selected=outputFile==null?ReserveOutput(film):ReserveExactOutput(outputFile);reservation=selected.Reservation;
         status=new("preparing",selected.File,"Preparing audio and video…");

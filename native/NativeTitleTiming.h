@@ -35,6 +35,8 @@ void SetTitleWarmupHeadTicks(int32_t ticks);
 // H4/H2A soundtrack playback then uses actual QPC intervals; loading retains
 // native timing. Other titles and frame-stepped video ignore this request.
 void EnableTitleWallClockCapture(bool enabled);
+// Offline export only: 1 = 60 fps, 2 = 120 fps (one interpolated frame between ticks).
+void SetTitleExportFramesPerTick(int frames);
 uint64_t TitleExportStepCount();
 bool TitleFrameStepEnabled();
 bool NativeTitleTimingActive();

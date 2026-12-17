@@ -314,10 +314,23 @@ static void EndFrame(IDXGISwapChain* chain,unsigned int* presentFlags) {
       // range one tick late, so hand the credit back until the film cursor first moves.
       // Halo 3 is excluded: its cursor trails the frame by design and it never showed the slip.
       static int32_t rangedPrimeTick=-1;static bool rangedAdvanced=false;
+      // Reach presents a frame or two behind its game thread: the first frame presented after a
+      // frame-step can still show the state before it, which at 120 fps spoiled nearly half of all
+      // turning frames. Let the step reach the screen before capturing. Halo 4 and Halo 2 Anniversary
+      // must not wait: their first presented frame is already right, and the idle redraws during a
+      // wait sometimes show the previous tick again, which captured exact duplicate frames.
+      static const bool waitForPresent=std::wcscmp(gameTitle->wideFolder,L"haloreach")==0;
+      static uint64_t settledStep=~0ull;static int settleFrames=0;
+      bool settling=false;
+      if(offlineExport&&waitForPresent&&!prime&&backgroundCaptureArmed&&!paused.load()){
+        const uint64_t step=NativeExportFrameStepCount();
+        if(step!=settledStep){settledStep=step;settleFrames=3;}
+        if(settleFrames>0){--settleFrames;settling=true;}
+      }
       if(prime)rangedPrimeTick=tick;
-      const bool rangedStall=offlineExport&&recordStartTick>0&&!gameTitle->Halo3()&&!prime&&backgroundCaptureArmed&&!rangedAdvanced&&rangedPrimeTick>=0&&tick==rangedPrimeTick&&!paused.load()&&rangedFirstCreditFrame.load()==0&&NativeExportFrameStepCount()==1;
+      const bool rangedStall=!settling&&offlineExport&&recordStartTick>0&&!gameTitle->Halo3()&&!prime&&backgroundCaptureArmed&&!rangedAdvanced&&rangedPrimeTick>=0&&tick==rangedPrimeTick&&!paused.load()&&rangedFirstCreditFrame.load()==0&&NativeExportFrameStepCount()==1;
       if(!rangedStall&&!prime&&backgroundCaptureArmed&&rangedPrimeTick>=0&&tick!=rangedPrimeTick)rangedAdvanced=true;
-      const bool hold=!nameVerified||rangedStall||(!prime&&(paused.load()||!PlaybackReady()||(backgroundMode&&!backgroundCaptureArmed)));
+      const bool hold=!nameVerified||settling||rangedStall||(!prime&&(paused.load()||!PlaybackReady()||(backgroundMode&&!backgroundCaptureArmed)));
       NativeRecorderFrame(chain,tick,hold);
       if(rangedStall){RetryNativeExportFrame();Log("background_first_step_retried","the first frame-step did not advance the film; repeated");}
       if(offlineExport&&!hold){
@@ -558,7 +571,6 @@ static int Run(int argc,wchar_t** argv) {
     auto dll=root/gameTitle->wideFolder/(std::wstring(gameTitle->wideFolder)+L".dll");
     auto dh=HashFile(dll); LogText("input_engine",Narrow(dll.wstring())+" sha256="+dh);
     if(!gameTitle->MatchesHash(dh)) { Log("failure","Installed engine build is unsupported for this film title"); return 3; }
-    if(exportFramesPerTick!=1&&!gameTitle->Halo3()) { Log("failure","120 fps export is available for Halo 3 films only"); return 3; }
     if(!fs::exists(film)) { Log("failure","Recording file does not exist"); return 3; }
     { std::ifstream in(film,std::ios::binary); char signature[4]{}; in.read(signature,4); if(memcmp(signature,"_blf",4)) { Log("failure","Expected a native Halo saved-film .mov"); return 3; } }
     LogText("input_film",Narrow(film.wstring())+" sha256="+HashFile(film));

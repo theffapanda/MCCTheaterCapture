@@ -126,7 +126,7 @@ internal sealed partial class ViewerWindow
         {
             plan = new() { Name = FilmTitle.FromId(film.Title).DisplayName + " automatic highlights", MccRoot = mcc, Fov = preferences.FovDegrees,
                 OutputResolution = filmMonitor!.Data.Settings.OutputResolution, OutputQuality = filmMonitor.Data.Settings.OutputQuality, Mode = "separate", Options = film.Options,
-                FrameRate = film.Title == FilmTitle.Halo3.Id ? filmMonitor!.Data.Settings.FrameRate : 60,
+                FrameRate = filmMonitor!.Data.Settings.FrameRate,
                 SettingsIni = Program.SettingsIniPath(args), Clips = film.Clips, ContinueOnError = false };
             // Every automatic clip lands in the one save folder under a readable name; scratch files
             // and clip manifests stay with the job in the app's own data.

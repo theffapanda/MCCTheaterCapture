@@ -164,7 +164,6 @@ internal sealed class BatchRecording : IDisposable
             if(item.SourceBytes!=0&&(item.SourceBytes!=film.Bytes||item.SourceModified!=film.Modified))throw new IOException($"Source film changed: {film.Name}. Create a new job to capture it.");
             item.Film=film.Path;item.Name=film.Name;item.Map=film.Map;item.Title=film.Title;item.TotalTicks=film.TotalTicks;item.SourceBytes=film.Bytes;item.SourceModified=film.Modified;
         }
-        if(plan.FrameRate==120&&plan.Items.Any(i=>FilmTitle.Detect(i.Film)!=FilmTitle.Halo3))throw new IOException("120 fps export is available for Halo 3 films only. Remove the other films or choose 60 fps.");
         if(FindTool("ffmpeg")==null||FindTool("ffprobe")==null)throw new IOException("Exports need ffmpeg.exe and ffprobe.exe on PATH or in the app's tools folder to combine audio and video without re-encoding.");
         var signatureData=JsonSerializer.Serialize(new{renderRevision="native-medals-v1",plan.CaptureProfile,plan.Mode,plan.Fov,plan.SampleSeconds,plan.MccRoot,plan.OutputDirectory,plan.SettingsIni,settingsHash=plan.SettingsSnapshot.Length>0?Hash(plan.SettingsSnapshot):plan.SettingsIni!=null?Hash(plan.SettingsIni):HashDefaultSettings(),films=plan.Items.Select(i=>new{i.Film,i.SourceBytes,i.SourceModified})});
         if(plan.Items.Select(i=>i.Film).Distinct(StringComparer.OrdinalIgnoreCase).Any(film=>{var title=FilmTitle.Detect(film);return title==FilmTitle.Halo4||title==FilmTitle.Halo2A;}))signatureData+="|isolated-legacy-audio-qpc-v2";

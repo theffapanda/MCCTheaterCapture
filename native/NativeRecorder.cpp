@@ -32,7 +32,7 @@ namespace {
 constexpr UINT kWidth=2560,kHeight=1440,kFps=60;
 constexpr UINT kQualityVsSpeed=100;
 constexpr const char* kEncodingProfile="youtube-fast-1440p60-v1";
-// Video-only offline export frame rate (60, or 120 for Halo 3 interpolated frames). Bitrate scales with it so
+// Video-only offline export frame rate (60, or 120 with one interpolated frame per tick). Bitrate scales with it so
 // per-frame quality matches the 60 fps profile. Real-time and audio paths stay on the 60 Hz tick clock (kFps).
 UINT exportFps=60;
 // User-selectable: target bitrate at 60 fps (default 50 Mbps) and keyframe interval in half seconds (default 0.5 s).

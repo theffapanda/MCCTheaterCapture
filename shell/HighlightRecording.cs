@@ -26,7 +26,7 @@ internal sealed class HighlightJobPlan
     public string? SettingsIni { get; set; }
     public string SettingsSnapshot { get; set; } = "";
     public int Fov { get; set; } = 91;
-    // 60 or 120 (Halo 3 only). Clip ranges stay in 60 Hz film ticks.
+    // 60 or 120. Clip ranges stay in 60 Hz film ticks.
     public int FrameRate { get; set; } = 60;
     public bool ContinueOnError { get; set; } = true;
     public HighlightOptions Options { get; set; } = new();
@@ -99,7 +99,6 @@ internal sealed class HighlightRecording : IDisposable
             throw new IOException("Unsupported highlight job, duplicate clips or empty selection.");
         if (Plan.Mode is not ("separate" or "combined" or "both") || Plan.Fov is < 55 or > 120) throw new IOException("Invalid highlight delivery mode or FOV.");
         if (Plan.FrameRate is not (60 or 120)) throw new IOException("Choose 60 or 120 fps.");
-        if (Plan.FrameRate == 120 && Plan.Clips.Any(c => FilmTitle.Detect(c.Film) != FilmTitle.Halo3)) throw new IOException("120 fps clips are available for Halo 3 films only.");
         Plan.MccRoot=FilmTitle.InstallationRoot(Plan.MccRoot);
         if (!Directory.Exists(Plan.MccRoot) || !File.Exists(backend)) throw new IOException("Choose the installed MCC content folder and native backend.");
         foreach(var source in Plan.Clips.Select(clip=>clip.Film).Distinct(StringComparer.OrdinalIgnoreCase))
