@@ -1,9 +1,12 @@
 param(
     [string]$OutputDirectory = "$PSScriptRoot/dist/MCCTheaterCapture-single",
     [switch]$SelfContained = $true,
-    [string]$WebView2Runtime = "$PSScriptRoot/deps/WebView2Fixed/Microsoft.WebView2.FixedVersionRuntime.156.0.4314.50.x64"
+    [string]$WebView2Runtime = "$PSScriptRoot/deps/WebView2Fixed/Microsoft.WebView2.FixedVersionRuntime.156.0.4314.50.x64",
+    # Release version such as 0.5.0. Omit it for a local build that never updates itself.
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version
 )
 $ErrorActionPreference = 'Stop'
+$buildVersion = if ($Version) { $Version } else { '0.0.0-dev' }
 if (!(Test-Path -LiteralPath (Join-Path $WebView2Runtime 'msedgewebview2.exe'))) { throw 'Provide an extracted x64 Fixed Version WebView2 runtime with -WebView2Runtime.' }
 & (Join-Path $PSScriptRoot 'tools/Test-ProjectIsolation.ps1') -ProjectRoot $PSScriptRoot
 $outputPath = [IO.Path]::GetFullPath($OutputDirectory)
@@ -35,6 +38,7 @@ $project = @"
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Version>$buildVersion</Version>
     <AssemblyName>MCCTheaterCapture</AssemblyName>
     <RootNamespace>MCCTheaterCapture</RootNamespace>
     <DefineConstants>SINGLE_FILE_BUILD</DefineConstants>

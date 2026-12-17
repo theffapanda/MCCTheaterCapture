@@ -26,6 +26,7 @@
     if (data.type === 'highlights-status') {receiveHighlights(data.data);renderSummary();renderLibrary();renderSequence();return;}
     if (data.type === 'batch-status') {batch = data.data; renderJob(); renderSummary(); return;}
     if (data.type === 'background-recording') {showBackground(data.job); renderSummary(); return;}
+    if (data.type === 'update-status') {showUpdate(data.data); return;}
     const item = pending.get(data.id); if (!item) return; pending.delete(data.id);
     data.ok ? item.resolve(data.data) : item.reject(new Error(data.error));
   });
@@ -826,6 +827,18 @@
   let clipFilesKey='';
   function maybeReloadClipFiles(state){const key=JSON.stringify([state?.outputDirectory,state?.running,(state?.films||[]).map(f=>[f.hash,f.state,(f.clips||[]).map(c=>c.file)])]);
     if(key===clipFilesKey)return;clipFilesKey=key;if(autoPageOpen()&&!clipEditing&&!clipConfirming)loadClipFiles();}
+
+  let update = {};
+  function showUpdate(state) {
+    update = state || {}; const button = $('update-action'), phase = update.phase, version = 'v' + update.version;
+    button.hidden = !phase || phase === 'idle';
+    button.disabled = phase === 'downloading';
+    button.classList.toggle('ready', phase === 'ready');
+    button.textContent = phase === 'downloading' ? `Downloading ${version}: ${update.percent}%` : phase === 'manual' ? `Get ${version}` : update.message ? 'Update failed: Try again' : 'Update ready: Restart';
+    button.title = update.message || (phase === 'ready' ? `${version} installs when you restart or next close the app.` : '');
+  }
+  $('update-action').onclick = () => native(update.phase === 'manual' ? 'update-page' : 'update-restart').catch(error);
+  native('update-state').then(showUpdate).catch(() => {});
 
   refresh().catch(error);
 })();

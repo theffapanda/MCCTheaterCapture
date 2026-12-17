@@ -2,9 +2,12 @@ param(
     [string]$BuildDirectory = "$PSScriptRoot/dist/MCCTheaterCapture",
     [switch]$Build,
     [string]$DotNetPath = 'dotnet',
-    [string]$WebView2Runtime = "$PSScriptRoot/deps/WebView2Fixed/Microsoft.WebView2.FixedVersionRuntime.156.0.4314.50.x64"
+    [string]$WebView2Runtime = "$PSScriptRoot/deps/WebView2Fixed/Microsoft.WebView2.FixedVersionRuntime.156.0.4314.50.x64",
+    # Release version such as 0.5.0. Omit it for a local build that never updates itself.
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version
 )
 $ErrorActionPreference = 'Stop'
+$buildVersion = if ($Version) { $Version } else { '0.0.0-dev' }
 if ($Build) {
     # A unique build directory prevents stale output from entering a release.
     $BuildDirectory = Join-Path $PSScriptRoot ('artifacts/release-build-' + [guid]::NewGuid().ToString('N'))
@@ -26,7 +29,7 @@ foreach ($file in $files) {
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 # Publish into an empty directory so SDK-selected runtime dependencies are complete
 # without carrying any developer output, browser profiles or recordings.
-& $DotNetPath publish (Join-Path $PSScriptRoot 'shell/MCCTheaterCapture.csproj') -c Release -r win-x64 --self-contained true --nologo --output $payload --source https://api.nuget.org/v3/index.json -p:UseSharedCompilation=false -p:DebugType=none -p:DebugSymbols=false -p:PublishReadyToRun=false -p:SatelliteResourceLanguages=en
+& $DotNetPath publish (Join-Path $PSScriptRoot 'shell/MCCTheaterCapture.csproj') -c Release -r win-x64 --self-contained true --nologo --output $payload --source https://api.nuget.org/v3/index.json -p:UseSharedCompilation=false -p:DebugType=none -p:DebugSymbols=false -p:PublishReadyToRun=false -p:SatelliteResourceLanguages=en "-p:Version=$buildVersion"
 if ($LASTEXITCODE -ne 0) { throw 'Standalone .NET publish failed.' }
 Copy-Item -LiteralPath $WebView2Runtime -Destination (Join-Path $payload 'WebView2Runtime') -Recurse
 foreach ($file in $files) {

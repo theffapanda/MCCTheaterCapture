@@ -10,6 +10,8 @@ Requires Windows x64, an installed copy of MCC with the matching game content, a
 
 Extract the complete release ZIP and open `MCCTheaterCapture.exe`. Add films from **Library**, arrange the sequence on **Record**, choose export settings, and click **Start export**. Keep the app open until the export finishes.
 
+The app checks GitHub for a new release when it opens and every six hours after that. It downloads updates in the background, pausing while a recording, scan or export runs. Click **Update ready: Restart** to install, or let it install when you next close the app. `UserData` is never changed. Versions 0.4.1 and earlier have no updater, so replace those by hand once.
+
 Browse your Theater films and add them to the sequence from the library. **Rescan** (or F5) picks up films saved since the library was opened.
 
 ![Film library in MCC Theater Capture](docs/screenshots/library.png)

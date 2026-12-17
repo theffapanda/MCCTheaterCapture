@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- package.ps1 and build-single.ps1 stamp releases with -Version. 0.0.0 marks a development build, which never updates itself. -->
+    <Version>0.0.0-dev</Version>
     <AssemblyName>MCCTheaterCapture</AssemblyName>
     <RootNamespace>MCCTheaterCapture</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>

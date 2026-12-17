@@ -21,6 +21,7 @@ internal static class Program
 {
     [STAThread] public static void Main(string[] args)
     {
+        if(UpdateInstaller.ShouldRun(args)){UpdateInstaller.RunHelper(args);return;}
 #if SINGLE_FILE_BUILD
         // Bundle extraction paths change with each build. Keep user data stable.
         if (!args.Contains("--data-dir"))
@@ -30,7 +31,9 @@ internal static class Program
         if(BatchRecordingCli.ShouldRun(args)){BatchRecordingCli.Run(args).GetAwaiter().GetResult();return;}
         if(BackgroundRecordingCli.ShouldRun(args)){BackgroundRecordingCli.Run(args).GetAwaiter().GetResult();return;}
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-        app.Run(new ViewerWindow(args));
+        var window = new ViewerWindow(args);
+        app.Run(window);
+        window.InstallUpdate();
     }
 
     internal static string? SettingsIniPath(string[] args)
@@ -211,6 +214,7 @@ internal sealed partial class ViewerWindow : Window
             e.Cancel=true;
             if(closing)return;
             closing=true; IsEnabled=false;
+            updateCancellation.Cancel();
             try { await StopMonitoring(); } catch(Exception error) { Record("monitor-stop-error",new{error.Message}); }
             resourceTimer.Stop();
             if(resourceSample!=null)try{await resourceSample;}catch(Exception){}
@@ -291,6 +295,7 @@ internal sealed partial class ViewerWindow : Window
             ready=true; await ShowLibrary(); Record("library-ready");
 #endif
             StartMonitoring();
+            StartUpdater();
             if(Argument("--film") is string film)await OpenRecording(film);
             if(double.TryParse(Argument("--auto-close-seconds"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var seconds)&&seconds>0)
             {
@@ -318,6 +323,9 @@ internal sealed partial class ViewerWindow : Window
                 case "highlights-state": case "highlights-scan": case "highlights-cancel-scan": case "highlights-start": case "highlights-save": case "highlights-retry": case "highlights-cancel": case "highlights-load": case "highlights-open-folder": case "highlights-open-clip":
                     result=await HighlightMessage(request);break;
                 case "catalog": result=Catalog(); break;
+                case "update-state":result=UpdateState();break;
+                case "update-restart":RestartForUpdate();break;
+                case "update-page":Process.Start(new ProcessStartInfo(AppUpdater.ReleasePage){UseShellExecute=true});break;
                 case "batch-state":result=BatchState();break;
                 case "batch-save":
                     batchDraft=request.GetProperty("plan").Deserialize<BatchPlan>(BatchRecording.Json)??throw new IOException("Missing batch plan.");

@@ -96,3 +96,7 @@ nav .nav-dot.on{background:#7fd19b}
 .clip-file small.clip-file-name{font-size:11px;color:var(--muted)}
 .clip-file .clip-file-actions{justify-content:flex-start;margin-top:2px}
 .clip-file .clip-file-actions button{font-size:11px;padding:5px 9px}
+.header-actions{margin-left:auto}
+.update-action{font-size:12px;padding:8px 13px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--muted);white-space:nowrap}
+.update-action:disabled{opacity:1;cursor:default}
+.update-action.ready{border-color:var(--gold);background:var(--gold);color:#211a10;font-weight:600}

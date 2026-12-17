@@ -45,6 +45,7 @@
 !/tools/
 /tools/*
 !/tools/Test-ProjectIsolation.ps1
+!/tools/Test-ReleaseVersion.ps1
 !/tools/Test-MinimalFFmpeg.ps1
 !/tools/Build-MinimalFFmpeg.ps1
 !/tools/Build-MinimalFFmpeg.sh
@@ -57,6 +58,10 @@
 /tests/Monitoring/*
 !/tests/Monitoring/*.cs
 !/tests/Monitoring/*.csproj
+!/tests/Updates/
+/tests/Updates/*
+!/tests/Updates/*.cs
+!/tests/Updates/*.csproj
 
 # Small runtime libraries and exact FFmpeg sources used by packaging.
 # Supply the full WebView2 browser runtime separately when packaging.
