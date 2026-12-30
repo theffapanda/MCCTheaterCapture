@@ -337,7 +337,7 @@ internal sealed partial class ViewerWindow
     {
         if(!NativeBetaDraft.ScanMatches(highlightScan,batchDraft))throw new IOException("The sequence or scan options changed. Find multikills again before exporting.");
         var selected=highlightScan!.Clips.Where(c=>c.Selected).Select(c=>c.Id).ToArray();if(selected.Length==0)throw new IOException("Select at least one highlight clip.");
-        return JsonSerializer.SerializeToElement(new{type,ids=selected,name=batchDraft.Name,mode=batchDraft.Mode,fov=batchDraft.Fov,continueOnError=batchDraft.ContinueOnError,
+        return JsonSerializer.SerializeToElement(new{type,ids=selected,name=batchDraft.Name,mode=batchDraft.Mode,fov=batchDraft.Fov,frameRate=batchDraft.FrameRate,smoothAim=batchDraft.SmoothAim,continueOnError=batchDraft.ContinueOnError,
             outputFormat=batchDraft.OutputFormat,outputResolution=batchDraft.OutputResolution,outputQuality=batchDraft.OutputQuality,encoding=batchDraft.Encoding,format=batchDraft.HighlightFormat,captions=batchDraft.HighlightCaptions,preview},Json);
     }
     private void NativeSaveJob(bool highlights)

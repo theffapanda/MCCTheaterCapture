@@ -28,6 +28,8 @@ internal sealed class HighlightJobPlan
     public int Fov { get; set; } = 91;
     // 60 or 120. Clip ranges stay in 60 Hz film ticks.
     public int FrameRate { get; set; } = 60;
+    // Even out the rounded aim stored in Halo 3 films. Other titles ignore it.
+    public bool SmoothAim { get; set; }
     public bool ContinueOnError { get; set; } = true;
     public HighlightOptions Options { get; set; } = new();
     public HighlightFormat Format { get; set; } = new();
@@ -134,6 +136,7 @@ internal sealed class HighlightRecording : IDisposable
         if(Plan.OutputFormat!="mp4")signatureData+="|container:"+Plan.OutputFormat;
         if(Plan.OutputResolution!=1440||Plan.OutputQuality!="high")signatureData+=$"|video:{Plan.OutputResolution}:{Plan.OutputQuality}";
         if(Plan.FrameRate!=60)signatureData+="|fps:"+Plan.FrameRate;
+        if(Plan.SmoothAim)signatureData+=HighlightCaptureCache.SmoothAimKey;
         signatureData+=Plan.Encoding.ExportKey(Plan.OutputQuality,audio:true)+Plan.Encoding.CaptureKey;
         var signature = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signatureData)));
         if (Plan.Signature.Length > 0 && Plan.Signature != signature) throw new IOException("Highlight sources, ranges, settings, format, captions or renderer changed. Start a new highlight job.");
@@ -182,7 +185,8 @@ internal sealed class HighlightRecording : IDisposable
                     string? cacheKey = null;
                     try
                     {
-                        cacheKey = HighlightCaptureCache.KeyFor(group.Key, index.Hash, Plan.MccRoot, Plan.SettingsSnapshot, Plan.Fov, backend, cancellation.Token, Plan.FrameRate, Plan.Encoding.CaptureKey);
+                        cacheKey = HighlightCaptureCache.KeyFor(group.Key, index.Hash, Plan.MccRoot, Plan.SettingsSnapshot, Plan.Fov, backend, cancellation.Token, Plan.FrameRate,
+                            Plan.Encoding.CaptureKey + (Plan.SmoothAim && FilmTitle.Detect(group.Key) == FilmTitle.Halo3 ? HighlightCaptureCache.SmoothAimKey : ""));
                         Publish("preparing", "Checking previously captured footage…");
                         cached = HighlightCaptureCache.TryAcquire(captureCacheRoot, cacheKey, pending.Max(c => c.EndTick), cancellation.Token, pending.Min(c => c.StartTick));
                         if (cached != null)
@@ -213,7 +217,7 @@ internal sealed class HighlightRecording : IDisposable
                         {
                             var session = Path.Combine(Path.GetDirectoryName(checkpoint)!, "sessions", Guid.NewGuid().ToString("N"));
                             Publish("capturing", captureStart > 0 ? $"Advancing to {captureStart / 60.0:F1}s, then recording {through - captureStart / 60.0:F1}s for {pending.Length} clips." : $"Replaying {Path.GetFileName(group.Key)} through {through:F1}s for {pending.Length} selected clips.");
-                            using var capture = new BackgroundRecording(backend, group.Key, Plan.MccRoot, session, (captureEnd-captureStart)/60.0, prefix, Plan.SettingsSnapshot, Plan.Fov, captureStart, Plan.FrameRate, Plan.Encoding);
+                            using var capture = new BackgroundRecording(backend, group.Key, Plan.MccRoot, session, (captureEnd-captureStart)/60.0, prefix, Plan.SettingsSnapshot, Plan.Fov, captureStart, Plan.FrameRate, Plan.Encoding, Plan.SmoothAim);
                             active = capture;
                             capture.Changed += status =>
                             {

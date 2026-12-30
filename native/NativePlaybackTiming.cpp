@@ -2,6 +2,7 @@
 #include "NativeTitleTiming.h"
 #include "NativePlaybackTiming.h"
 #include "NativeLookBlend.h"
+#include "NativeAimSmoothing.h"
 #include <bcrypt.h>
 #include <cmath>
 #include <intrin.h>
@@ -36,6 +37,8 @@ std::atomic<bool> frameStep{false};
 std::atomic<bool> warming{false};
 HMODULE seekModule=nullptr;
 std::atomic<int32_t> warmupTarget{0};
+std::atomic<bool> warmupHeld{false};
+std::atomic<uint32_t> heldPasses{0};
 // Rendered frames decide camera exposure, bloom and other per-view history (halo3.dll
 // 287288 adapts once per rendered view, at most 5% of the remaining gap). Fast-forwarding
 // at ten ticks per frame up to the capture start left that history about ten times too
@@ -59,18 +62,48 @@ using ObserverUpdate=void(*)(float);
 ObserverUpdate originalObserverUpdate=nullptr;
 HMODULE observerModule=nullptr;
 NativeLookBlend lookBlend;
+NativeAim::Path aimPath;
 void ObserverUpdateHook(float seconds){
     originalObserverUpdate(seconds);
-    if(!frameStep.load()||framesPerTick.load()!=2||!observerModule)return;
+    const bool blend=framesPerTick.load()==2;
+    if(!frameStep.load()||(!blend&&aimPath.Empty())||!observerModule)return;
     auto* base=reinterpret_cast<BYTE*>(observerModule);const DWORD index=*reinterpret_cast<DWORD*>(base+0xA39F9C);
     auto* tls=reinterpret_cast<BYTE*>(reinterpret_cast<void**>(__readgsqword(0x58))[index]);if(!tls)return;
     // TLS 0x88: interpolation state; TLS 0x578: observers, with user zero's final forward/up at +0x144.
     auto* interpolation=*reinterpret_cast<BYTE**>(tls+0x88);auto* observer=*reinterpret_cast<BYTE**>(tls+0x578);
-    if(interpolation&&observer)lookBlend.Apply(reinterpret_cast<float*>(observer+0x144),interpolation);
+    if(!interpolation||!observer)return;
+    auto* basis=reinterpret_cast<float*>(observer+0x144);
+    if(!aimPath.Empty())aimPath.Apply(*reinterpret_cast<const int32_t*>(base+0x1FD1E18),basis);
+    if(blend)lookBlend.Apply(basis,interpolation);
+    if(!aimPath.Empty())aimPath.Shown(basis);
+}
+// Aim recording. Each tick fetches one film update (EF1D1: call 361A8). The update holds sixteen
+// 0x88-byte player controls from +0x10, with desired yaw and pitch at +0x10 of each.
+using FetchUpdate=void(*)(BYTE,BYTE*,BYTE*);
+FetchUpdate originalFetchUpdate=nullptr;
+HMODULE aimModule=nullptr;
+std::atomic<bool> aimRequested{false};
+std::mutex aimMutex;
+std::vector<NativeAim::Sample> aimSamples;
+void FetchUpdateHook(BYTE flag,BYTE* update,BYTE* cursor){
+    originalFetchUpdate(flag,update,cursor);
+    if(!(update[4]&1))return; // no simulated tick in this update
+    auto* base=reinterpret_cast<BYTE*>(aimModule);
+    auto* tls=reinterpret_cast<BYTE*>(reinterpret_cast<void**>(__readgsqword(0x58))[*reinterpret_cast<DWORD*>(base+0xA39F9C)]);if(!tls)return;
+    // TLS 0x110: user mapping, with the watched player's datum at +0xB8. Its low word is the player index.
+    auto* mapping=*reinterpret_cast<BYTE**>(tls+0x110);if(!mapping)return;
+    const int32_t datum=*reinterpret_cast<const int32_t*>(mapping+0xB8);const int32_t player=datum&0xFFFF;
+    if(datum==-1||player>=16)return;
+    NativeAim::Sample sample{*reinterpret_cast<const int32_t*>(base+0x1FD1E18),player,0,0};
+    std::memcpy(&sample.yaw,update+0x20+player*0x88,4);std::memcpy(&sample.pitch,update+0x24+player*0x88,4);
+    std::lock_guard<std::mutex> lock(aimMutex);
+    if(!aimSamples.empty()&&sample.tick<=aimSamples.back().tick)return;
+    aimSamples.push_back(sample);
 }
 float ExportFrameTime() {
     const float elapsed = originalFrameTime();
     if(warming.load()){
+        if(warmupHeld.load()){++heldPasses;return 0.0f;}
         if(seekModule){
             const int32_t current=*reinterpret_cast<const int32_t*>(reinterpret_cast<const BYTE*>(seekModule)+0x1FD1E18);
             if(warmupTarget.load()-current<=settleTicks.load()||current<headTicks.load())return 1.0f/60.0f;
@@ -202,14 +235,18 @@ bool InitializeNativePlaybackTiming(HMODULE module, void (*logger)(const char*, 
 void SetNativeExportFramesPerTick(int frames){framesPerTick=frames==2?2:1;SetTitleExportFramesPerTick(frames);}
 void EnableNativeFrameStep(bool enabled) {
     if(NativeTitleTimingActive()){EnableTitleFrameStep(enabled);return;}
-    frameCredit=false;frameSteps=0;lookBlend.Reset();
+    frameCredit=false;frameSteps=0;lookBlend.Reset();aimPath.Reset();
     if(framePacing)*framePacing=enabled?0:originalPacing;
     frameStep = enabled;
 }
 void EnableNativeWarmup(bool enabled) {
     if(NativeTitleTimingActive()){EnableTitleWarmup(enabled);return;}
-    warming=enabled;
+    warming=enabled;warmupHeld=false;heldPasses=0;
     if(framePacing)*framePacing=enabled?0:originalPacing;
+}
+bool HoldNativeWarmupClock() {
+    if(!warmupHeld.exchange(true)){heldPasses=0;return false;}
+    return heldPasses.load()>=3;
 }
 void SetNativeWarmupHeadTicks(int32_t ticks){headTicks=ticks<0?0:ticks;SetTitleWarmupHeadTicks(ticks);}
 void SetNativeWarmupSettleTicks(int32_t ticks){settleTicks=ticks<0?0:ticks>7200?7200:ticks;SetTitleWarmupSettleTicks(ticks);}
@@ -245,6 +282,15 @@ void RetryNativeExportFrame() {
     if(!frameStep.load())return;
     if(frameSteps.load()>0)--frameSteps;
     frameCredit=true;
+}
+void RequestNativeAimRecording(){aimRequested=true;}
+bool SaveNativeAimPath(const wchar_t* file,size_t& samples){
+    std::lock_guard<std::mutex> lock(aimMutex);samples=aimSamples.size();
+    return samples>0&&NativeAim::Save(file,aimSamples);
+}
+bool LoadNativeAimPath(const wchar_t* file,size_t& samples){
+    std::vector<NativeAim::Sample> loaded;if(!NativeAim::Load(file,loaded))return false;
+    samples=loaded.size();aimPath.Set(std::move(loaded));return true;
 }
 uint64_t NativeExportFrameStepCount(){return NativeTitleTimingActive()?TitleExportStepCount():frameSteps.load();}
 
@@ -295,6 +341,16 @@ bool InitializeNativeFrameStep(HMODULE module, void (*logger)(const char*, const
     std::memcpy(bridge+64,jump,sizeof(jump));
     const auto observerTarget=reinterpret_cast<uintptr_t>(&ObserverUpdateHook);
     std::memcpy(bridge+70,&observerTarget,sizeof(observerTarget));
+    // Tick loop film-update fetch, wrapped only by an aim-recording pass.
+    auto* fetchSite=reinterpret_cast<BYTE*>(module)+0xEF1D1;auto* fetchBridge=bridge+2048;
+    if(aimRequested.load()){
+        constexpr std::array<BYTE,12> fetchSignature{0xE8,0xD2,0x6F,0xF4,0xFF,0x44,0x38,0x3D,0x53,0x83,0xC7,0x02};
+        std::array<BYTE,12> fetchObserved{};
+        if(!ImageRegion(module,fetchSite,12,true)||!Read(fetchSite,fetchObserved.data(),12)||fetchObserved!=fetchSignature)return Fail(logger,"Film update context rejected; aim cannot be recorded");
+        std::memcpy(fetchBridge,jump,sizeof(jump));
+        const auto fetchTarget=reinterpret_cast<uintptr_t>(&FetchUpdateHook);
+        std::memcpy(fetchBridge+6,&fetchTarget,sizeof(fetchTarget));
+    }
     auto* budgetBridge=bridge+128;
     // eax = (xmm8 > 0) ? 1 : 0; ebx = min(ebx,eax). The following
     // original cmp restores the flags required by the native continuation.
@@ -342,6 +398,14 @@ bool InitializeNativeFrameStep(HMODULE module, void (*logger)(const char*, const
             if(logger)logger("native_look_blend_ready","Observer basis blended between film ticks for 120 fps export");
         }
     }else if(logger)logger("native_look_blend_unavailable","Observer update context changed; 120 fps turns stay at the 60 Hz tick rate");
+    if(aimRequested.load()){
+        const auto fetchRelative=static_cast<int32_t>(fetchBridge-(fetchSite+5));
+        if(!VirtualProtect(fetchSite,5,PAGE_EXECUTE_READWRITE,&protection))return Fail(logger,"Cannot install aim recording",GetLastError());
+        originalFetchUpdate=reinterpret_cast<FetchUpdate>(reinterpret_cast<BYTE*>(module)+0x361A8);aimModule=module;
+        std::memcpy(fetchSite+1,&fetchRelative,4);
+        FlushInstructionCache(GetCurrentProcess(),fetchSite,5);VirtualProtect(fetchSite,5,protection,&ignored);
+        if(logger)logger("native_aim_recording_ready","Recorded aim is read from each film update; simulation unchanged");
+    }
     if(logger)logger("native_frame_step_ready","Main-loop delta is exactly 1/60 second per rendered export frame; private pinned image only");
     return true;
 }

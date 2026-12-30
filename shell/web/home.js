@@ -111,7 +111,7 @@
     return `${percent} · Current film: ${eta(job.estimatedSecondsRemaining)} remaining + finalization`;
   }
   function fresh(previous) {
-    return {schema:'mcc-batch/v1', id:crypto.randomUUID().replaceAll('-', ''), name:previous?.name || 'Theater reel', mode:previous?.mode || 'separate', outputFormat:previous?.outputFormat || 'mp4', outputResolution:previous?.outputResolution || 1440, outputQuality:previous?.outputQuality || 'high', encoding:{...defaultEncoding(), ...(previous?.encoding || {})}, frameRate:previous?.frameRate || 60, fov:previous?.fov || batch.fov || 91, captureKind:previous?.captureKind || 'full', highlightOptions:previous?.highlightOptions || {minimumKills:4,exact:false,selection:'all',beforeSeconds:3,afterSeconds:3}, highlightFormat:structuredClone(previous?.highlightFormat || {layout:'original',blur:22,dim:40,gameplayPosition:48}),highlightCaptions:structuredClone(previous?.highlightCaptions || {}),sampleSeconds:previous?.sampleSeconds || null, continueOnError:previous?.continueOnError ?? true, items:[], signature:'', state:'draft'};
+    return {schema:'mcc-batch/v1', id:crypto.randomUUID().replaceAll('-', ''), name:previous?.name || 'Theater reel', mode:previous?.mode || 'separate', outputFormat:previous?.outputFormat || 'mp4', outputResolution:previous?.outputResolution || 1440, outputQuality:previous?.outputQuality || 'high', encoding:{...defaultEncoding(), ...(previous?.encoding || {})}, frameRate:previous?.frameRate || 60, smoothAim:!!previous?.smoothAim, fov:previous?.fov || batch.fov || 91, captureKind:previous?.captureKind || 'full', highlightOptions:previous?.highlightOptions || {minimumKills:4,exact:false,selection:'all',beforeSeconds:3,afterSeconds:3}, highlightFormat:structuredClone(previous?.highlightFormat || {layout:'original',blur:22,dim:40,gameplayPosition:48}),highlightCaptions:structuredClone(previous?.highlightCaptions || {}),sampleSeconds:previous?.sampleSeconds || null, continueOnError:previous?.continueOnError ?? true, items:[], signature:'', state:'draft'};
   }
   // Defaults match the original fixed profile (50 Mbps capture, 0.5 s keyframes, x264 fast, 192 kbps clip audio).
   function defaultEncoding() { return {captureBitrateMbps:50, keyframeSeconds:0.5, crf:18, preset:'fast', tune:'none', audioBitrateKbps:192}; }
@@ -134,6 +134,7 @@
     draft.outputQuality = $('output-quality').value;
     draft.encoding = readEncoding();
     draft.frameRate = Number($('output-fps').value);
+    draft.smoothAim = $('smooth-aim').checked;
     draft.mode = document.querySelector('input[name=mode]:checked').value;
     draft.fov = Number($('batch-fov').value);
     draft.sampleSeconds = $('capture-length').value === 'sample' ? Number($('sample-seconds').value) : null;
@@ -148,6 +149,7 @@
     $('output-quality').value = draft.outputQuality || 'high';
     applyEncoding(draft.encoding);
     $('output-fps').value = draft.frameRate || 60;
+    $('smooth-aim').checked = !!draft.smoothAim;
     $('reel-name').value = draft.name; $('batch-fov').value = draft.fov;
     $('capture-length').value = draft.captureKind === 'highlights' ? 'highlights' : draft.sampleSeconds != null ? 'sample' : 'full';
     applyHighlightOptions(draft.highlightOptions || highlights.scan?.options);
@@ -261,7 +263,7 @@
     $('preflight').classList.toggle('ready', !issue);
     $('start-batch').disabled = !!issue || !!batch.running || busy;
     $('start-batch').textContent = batch.running ? 'Export running…' : complete ? `Export again · ${plural(n, 'film')}` : draft.signature ? 'Resume export' : `Start export${n ? ` · ${plural(n, 'film')}` : ''}`;
-    for (const id of ['output-resolution','output-quality','output-fps','output-format','output-crf','output-preset','output-tune','capture-bitrate','capture-keyframe','audio-bitrate','reel-name','batch-fov','capture-length','sample-seconds','continue-errors','output-folder','pick-batch','empty-add','add-all']) $(id).disabled = isLocked;
+    for (const id of ['output-resolution','output-quality','output-fps','output-format','output-crf','output-preset','output-tune','capture-bitrate','capture-keyframe','audio-bitrate','reel-name','batch-fov','capture-length','sample-seconds','smooth-aim','continue-errors','output-folder','pick-batch','empty-add','add-all']) $(id).disabled = isLocked;
     for (const radio of document.querySelectorAll('input[name=mode]')) radio.disabled = isLocked;
     $('clear-sequence').disabled = isLocked;
     renderHighlights();
@@ -281,7 +283,7 @@
     if (highlights.running || highlights.scanning) {$('start-batch').disabled = true;$('hero-open').disabled = true;$('pick').disabled = true;}
     else $('pick').disabled = false;
     if (highlightMode()) {
-      const selected = selectedHighlights(), valid = scanMatches();
+      const selected = selectedHighlights(), valid = scanMatches(), fps = draft.frameRate || 60;
       const blocked = !!issue || !valid || !selected.length || locked() || !batch.toolsReady || (singleJob && !singleJob.finished);
       $('start-batch').disabled = !!blocked;$('start-batch').textContent = highlights.running ? 'Export running - ' : `Export ${plural(selected.length,'highlight')}`;
       $('preflight').textContent = issue || (highlights.running ? 'Exporting selected highlights.' : !valid ? 'Find multikills for the current sequence and options.' : !selected.length ? 'Select at least one matching clip.' : `${plural(selected.length,'clip')} ready - ${highlightOptions().beforeSeconds}s lead-in - Original recorder POV`);
@@ -289,13 +291,12 @@
       $('sequence-duration').textContent = duration(selected.reduce((v,c)=>v+c.durationSeconds,0));
       $('sequence-size').textContent = `${n} source films - Multikill highlights`;
       $('order-note').textContent = 'Sources are scanned in this order. Within each source, clips follow recorded event order.';
-      $('delivery-description').textContent = `${highlightFormatOptions().layout==='soft-focus'?'1080×1920 · Soft focus · 60 fps':`${resolution}p60`} · ${quality} quality · FOV ${draft.fov} · Game audio`;
+      $('delivery-description').textContent = `${highlightFormatOptions().layout==='soft-focus'?'1080×1920 · Soft focus · '+fps+' fps':`${resolution}p${fps}`} · ${quality} quality · FOV ${draft.fov} · Game audio`;
       const portrait = highlightFormatOptions().layout === 'soft-focus';
-      $('capture-resolution').textContent=portrait?'1080×1920 · 60 fps':resolution === 2160 ? '4K60 (upscaled)' : `${resolution}p60`;
+      $('capture-resolution').textContent=portrait?`1080×1920 · ${fps} fps`:resolution === 2160 ? `4K${fps} (upscaled)` : `${resolution}p${fps}`;
       $('capture-quality').textContent=qualityText();
       $('output-resolution').disabled=isLocked || portrait;
       $('output-resolution').parentElement.hidden=portrait;
-      $('output-fps').parentElement.hidden=true; // highlight clips are always 60 fps
       $('output-resolution').title=portrait?'Soft focus uses a 1080×1920 portrait canvas.':'';
       $('estimate').textContent = '';
     }
@@ -404,7 +405,7 @@
   $('search').oninput = renderLibrary;
   $('pick-batch').onclick = pickFilms; $('empty-add').onclick = pickFilms; $('add-all').onclick = () => addFilms(visibleFilms());
   $('reel-name').oninput = changed;
-  for (const id of ['output-resolution','output-quality','output-fps','output-format','output-crf','output-preset','output-tune','capture-bitrate','capture-keyframe','audio-bitrate','batch-fov','capture-length','sample-seconds','continue-errors']) $(id).onchange = () => {changed();renderSequence();if(id === 'capture-length' && highlightMode()) $('highlights-panel').scrollIntoView({block:'start'});};
+  for (const id of ['output-resolution','output-quality','output-fps','output-format','output-crf','output-preset','output-tune','capture-bitrate','capture-keyframe','audio-bitrate','batch-fov','capture-length','sample-seconds','smooth-aim','continue-errors']) $(id).onchange = () => {changed();renderSequence();if(id === 'capture-length' && highlightMode()) $('highlights-panel').scrollIntoView({block:'start'});};
   for (const radio of document.querySelectorAll('input[name=mode]')) radio.onchange = changed;
   $('output-folder').onclick = () => native('batch-output-folder').then(state => {
     batch = state;
@@ -604,7 +605,7 @@
     $('highlight-format').value=f.layout;$('highlight-blur').value=f.blur;$('highlight-dim').value=f.dim;$('highlight-position').value=f.gameplayPosition;
   }
   function highlightCompositionRequest() {
-    return {outputResolution:Number($('output-resolution').value),outputQuality:$('output-quality').value,encoding:readEncoding(),outputFormat:$('output-format').value,format:highlightFormatOptions(),captions:draft.highlightCaptions || {}};
+    return {frameRate:Number($('output-fps').value),smoothAim:$('smooth-aim').checked,outputResolution:Number($('output-resolution').value),outputQuality:$('output-quality').value,encoding:readEncoding(),outputFormat:$('output-format').value,format:highlightFormatOptions(),captions:draft.highlightCaptions || {}};
   }
   function selectCaptionClip(id) {
     formatClipId=id;$('highlight-caption-clip').value=id;

@@ -2,7 +2,7 @@
 
 Play and export MCC Theater films from Halo 3, Halo: Reach, Halo 4, and Halo 2 Anniversary multiplayer. Export full matches or multikill highlights as MP4 or MOV with game audio.
 
-Every game exports at 60 or 120 fps: full matches, samples and multikill highlights. At 120 fps the game renders a true in-between frame for each 60 Hz film tick.
+Every game exports at 60 or 120 fps: full matches, samples and multikill highlights. At 120 fps the game renders a true in-between frame for each 60 Hz film tick. **Smooth scoped aim** (Halo 3) evens out the jitter that rounded film aim causes when zoomed in.
 
 ![Record tab with sequence and export settings in MCC Theater Capture](docs/screenshots/record.jpg)
 

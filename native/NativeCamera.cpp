@@ -403,6 +403,21 @@ void NativeCameraTick() {
             reinterpret_cast<BindDatum>(image+kBindUnit)(0,selectedUnit);
             PovCall("after BindUnit",director,pov.requested,selectedUnit);
         }
+        // While the selected player has no unit (dead, waiting to respawn) the camera is the director's own:
+        // its update installs the dead camera and later the orbiting camera. Forcing first person here on every
+        // frame made the director build a new dead camera every frame, so its age never advanced (distance held
+        // at the initial value, no orbit phase). First person is requested again once the player has a unit.
+        if (selectedUnit==-1) {
+            if (pov.applied!=pov.requested || pov.lastUnit!=selectedUnit) {
+                char detail[160]{};
+                std::snprintf(detail,sizeof(detail),"filmTick=%d playerDatum=%d unitDatum=-1 camera left to the native director",filmTick,pov.requested);
+                Log("native_player_pov_applied",detail);
+            }
+            watchedPlayer=pov.requested;
+            pov.applied=pov.requested;
+            pov.lastUnit=selectedUnit;
+            return;
+        }
         if (trace) PovCall("before SetMode(first person)",director,pov.requested,selectedUnit);
         reinterpret_cast<SetMode>(image+kSetMode)(director,3,0.f,false);
         if (trace) PovCall("after SetMode(first person)",director,pov.requested,selectedUnit);

@@ -81,11 +81,10 @@ static int32_t warmupHeadTicks=-1;
 // Rendered-frame number at which a ranged capture receives its first frame-step credit; 0 = none pending.
 static std::atomic<uint64_t> rangedFirstCreditFrame{0};
 // Film cursor at which a forward warm-up stops so the capture matches one replayed from tick
-// zero. Frame-stepped video shows source frame N before the cursor reaches N: two ticks early on
-// Halo 3 (the unrecorded opening frame plus its two-frame camera pipeline), one tick on the other
-// titles, all measured against full replays. Sound follows the simulation itself, so every
+// zero. Frame-stepped video shows source frame N before the cursor reaches N: one tick
+// early on every title, measured against full replays. Sound follows the simulation itself, so every
 // soundtrack pass warms up to the exact tick; the video offsets left it one to two ticks late.
-static int32_t WarmupTargetTick(){return recordStartTick-(!offlineExport?0:gameTitle->Halo3()?2:1);}
+static int32_t WarmupTargetTick(){return recordStartTick-(!offlineExport?0:1);}
 // Opening film ticks rendered one frame per tick. The engines set up per-frame camera state in
 // the first seconds of a film; fast-forwarding through them left Halo 3 in third person and
 // changed Reach's death camera later in the match. Two seconds was enough; ten is the margin.
@@ -479,7 +478,7 @@ static LRESULT CALLBACK WindowProc(HWND h,UINT msg,WPARAM w,LPARAM l) {
 }
 struct Language { wchar_t audio[85],text1[85],text2[85]; };
 static int Run(int argc,wchar_t** argv) {
-    fs::path root,film,recordOutput,settingsIni,audioSource;std::wstring selectedTitle;int width=2560,height=1440,seconds=0,fovOverride=0;double recordSeconds=0;bool videoOnly=false,audioOnly=false;
+    fs::path root,film,recordOutput,settingsIni,audioSource,aimOutput,aimInput;std::wstring selectedTitle;int width=2560,height=1440,seconds=0,fovOverride=0;double recordSeconds=0;bool videoOnly=false,audioOnly=false;
     for(int i=1;i<argc;++i) {
       std::wstring key=argv[i]; if(i+1>=argc) { std::fprintf(stderr,"Missing argument\n"); return 2; } const wchar_t* value=argv[++i];
       if(key==L"--mcc-root") root=fs::absolute(value);
@@ -495,6 +494,8 @@ static int Run(int argc,wchar_t** argv) {
       else if(key==L"--background") {if(!_wcsicmp(value,L"true"))backgroundMode=true;else if(!_wcsicmp(value,L"false"))backgroundMode=false;else {std::fprintf(stderr,"--background expects true or false\n");return 2;}}
       else if(key==L"--record-output") recordOutput=fs::absolute(value);
       else if(key==L"--audio-source") audioSource=fs::absolute(value);
+      else if(key==L"--aim-output") aimOutput=fs::absolute(value);
+      else if(key==L"--aim-path") aimInput=fs::absolute(value);
       else if(key==L"--audio-only") {if(_wcsicmp(value,L"true")&&_wcsicmp(value,L"false")){std::fprintf(stderr,"--audio-only expects true or false\n");return 2;}audioOnly=!_wcsicmp(value,L"true");ConfigureNativeAudioOnlyRecording(audioOnly);}
       else if(key==L"--video-only") {if(_wcsicmp(value,L"true")&&_wcsicmp(value,L"false")){std::fprintf(stderr,"--video-only expects true or false\n");return 2;}videoOnly=!_wcsicmp(value,L"true");ConfigureNativeVideoOnlyRecording(videoOnly);}
       else if(key==L"--record-seconds") {wchar_t* end=nullptr;recordSeconds=wcstod(value,&end);if(!end||*end||!std::isfinite(recordSeconds)||recordSeconds<=0||recordSeconds>43200){std::fprintf(stderr,"--record-seconds expects a positive duration up to43200\n");return 2;}}
@@ -517,7 +518,9 @@ static int Run(int argc,wchar_t** argv) {
       ConfigureNativeExportFrameRate(60u*static_cast<unsigned>(exportFramesPerTick));SetNativeExportFramesPerTick(exportFramesPerTick);
       if(recordSeconds>0)offlineFrameLimit=static_cast<uint64_t>(std::ceil(recordSeconds*60))*exportFramesPerTick;
     }
-    if(backgroundMode&&(parentWindow||recordOutput.empty())) {std::fprintf(stderr,"Background capture requires --record-output and creates its own hidden viewport\n");return 2;}
+    // An aim pass only fast-forwards to --record-start-tick (or the end of the film) and writes no video.
+    if((!aimOutput.empty()||!aimInput.empty())&&(!videoOnly||(!aimOutput.empty()&&(!aimInput.empty()||recordStartTick<=0)))){std::fprintf(stderr,"Aim smoothing requires a video-only pass; --aim-output also needs a start tick\n");return 2;}
+    if(backgroundMode&&(parentWindow||(recordOutput.empty()&&aimOutput.empty()))) {std::fprintf(stderr,"Background capture requires --record-output and creates its own hidden viewport\n");return 2;}
     if(recordStartTick>0&&(!backgroundMode||recordSeconds<=0||recordStartTick<3)){std::fprintf(stderr,"A capture start tick requires a bounded background capture starting at tick 3 or later\n");return 2;}
     if(recordStartTick>0)ConfigureNativeFrameOrigin(recordStartTick);
     if(!backgroundMode&&(!recordOutput.empty()||recordSeconds>0)) {std::fprintf(stderr,"Automatic record arguments require --background true\n");return 2;}
@@ -535,6 +538,9 @@ static int Run(int argc,wchar_t** argv) {
     if(!gameTitle){LogText("failure",titleError);return 3;}
     if(!selectedTitle.empty()&&selectedTitle!=gameTitle->wideFolder){Log("failure","Requested title does not match the original Theater film header");return 3;}
     LogText("native_title",gameTitle->folder);
+    if((!aimOutput.empty()||!aimInput.empty())&&!gameTitle->Halo3()){Log("failure","Scoped aim smoothing is available for Halo 3 films only");return 3;}
+    if(!aimInput.empty()){size_t samples=0;if(!LoadNativeAimPath(aimInput.c_str(),samples)){Log("failure","The recorded aim file is missing or damaged");return 3;}LogText("native_aim_path_loaded","samples="+std::to_string(samples));}
+    if(!aimOutput.empty())RequestNativeAimRecording();
     if(recordStartTick>0){const int32_t settle=warmupSettleTicks>=0?warmupSettleTicks:DefaultWarmupSettleTicks();SetNativeWarmupSettleTicks(settle);SetNativeWarmupHeadTicks(warmupHeadTicks>=0?warmupHeadTicks:DefaultWarmupHeadTicks());LogText("native_warmup_settle",std::to_string(settle)+" ticks rendered at one frame per tick before the range");}
     ReplayViewSettings viewSettings;
     const bool explicitSettings=!settingsIni.empty();
@@ -561,7 +567,7 @@ static int Run(int argc,wchar_t** argv) {
           << ",\"motionBlur\":" << (videoSettings.bytes[0x12]?"true":"false") << ",\"nativeSettingsBytes\":[";
     for(size_t i=0;i<videoSettings.bytes.size();++i) {if(i)video << ',';video << static_cast<unsigned int>(videoSettings.bytes[i]);}
     video << "]}";SendJson(video.str());LogText("native_video_settings",video.str());
-    if(backgroundMode) {
+    if(backgroundMode&&aimOutput.empty()) {
       const auto attributes=GetFileAttributesW(recordOutput.c_str());
       if(_wcsicmp(recordOutput.extension().c_str(),L".mp4")||attributes!=INVALID_FILE_ATTRIBUTES||!fs::is_directory(recordOutput.parent_path())) {Log("failure","Background output must be a new .mp4 file in an existing directory");return 2;}
       LogText("background_capture_requested",Narrow(recordOutput.wstring())+"; whole original film unless record-seconds is set; required silent game audio");
@@ -577,6 +583,7 @@ static int Run(int argc,wchar_t** argv) {
     backgroundTotalTicks=OriginalFilmTotalTicks(film);
     if(backgroundMode) {
       if(backgroundTotalTicks<=0) {Log("failure","Cannot verify the original film duration for automatic end-of-film capture");return 3;}
+      if(!aimOutput.empty())recordStartTick=std::min<int32_t>(recordStartTick,backgroundTotalTicks-1);
       if(recordStartTick>=backgroundTotalTicks){Log("failure","Capture start tick is outside the film");return 3;}
       if(offlineExport)offlineFrameLimit=std::min<uint64_t>(offlineFrameLimit?offlineFrameLimit:static_cast<uint64_t>(backgroundTotalTicks)*exportFramesPerTick,static_cast<uint64_t>(backgroundTotalTicks-recordStartTick)*exportFramesPerTick);
       LogText("background_original_film_duration","ticks="+std::to_string(backgroundTotalTicks)+"; seconds="+std::to_string(backgroundTotalTicks/60.0));
@@ -680,8 +687,7 @@ static int Run(int argc,wchar_t** argv) {
         if(backgroundPhase==BackgroundPhase::Preparing) {
           if(PlaybackReady()&&PlayerNameHidden()&&NativeSilentPlaybackOutputVerified()) {
             if(recordStartTick>0){
-              // The unrecorded opening frame and two-frame native camera
-              // pipeline put source frame N at cursor N-2 after forward warm-up.
+              // Source frame N is shown at cursor N-1 (see WarmupTargetTick).
               if(!BeginNativeWarmup(WarmupTargetTick()))stopBackground("Native forward target was rejected",false);
               else{
                 EnableNativeFrameStep(false);EnableNativeWarmup(true);
@@ -695,13 +701,22 @@ static int Run(int argc,wchar_t** argv) {
             else {backgroundPhase=BackgroundPhase::Starting;backgroundPhaseStart=Clock::now();Log("background_capture_prepared","original initial frame paused; player name hidden; silent output verified; encoder starting");}
           } else if(Clock::now()-backgroundPhaseStart>std::chrono::seconds(backgroundPauseApplied?20:180))stopBackground("Timed out preparing the original film, player-name hiding or silent game audio",false);
         } else if(backgroundPhase==BackgroundPhase::Warming) {
-          if(NativeWarmupComplete(WarmupTargetTick())){
+          // A Halo 3 loop pass that read its time step before the hand-over could still run one more tick.
+          // It usually did, but not always, so ranges started a tick apart from run to run. Let passes
+          // in flight finish with the clock held; the range then always starts from the target tick.
+          if(NativeWarmupComplete(WarmupTargetTick())&&(!gameTitle->Halo3()||!offlineExport||HoldNativeWarmupClock())){
             EnableNativeWarmup(false);EnableNativeFrameStep(true);
+            if(!aimOutput.empty()){
+              size_t samples=0;const bool saved=SaveNativeAimPath(aimOutput.c_str(),samples);
+              LogText(saved?"native_aim_path_saved":"failure",saved?"samples="+std::to_string(samples):"Could not save the recorded aim");
+              SendJson("{\"type\":\"aimPath\",\"ok\":"+std::string(saved?"true":"false")+",\"samples\":"+std::to_string(samples)+"}");
+              done=true;FinalizeNativeRecorder();return saved?0:12;
+            }
             ((void*(*)(void*,int,const void*))table[3])(nativeEngine,0,nullptr);paused=true;backgroundInitialTick=recordStartTick;
             LogText("background_warmup_completed","targetTick="+std::to_string(recordStartTick)+"; initialFilmTick="+std::to_string(CurrentFilmTick()));
             if(!NativeAudioCaptureSupported()||!RequestStartNativeRecording(recordOutput.c_str()))stopBackground("Cannot start ranged native capture",false);
             else{backgroundPhase=BackgroundPhase::Starting;backgroundPhaseStart=Clock::now();}
-          }else if(Clock::now()-backgroundPhaseStart>std::chrono::seconds(180))stopBackground("Native forward warm-up did not reach its exact target",false);
+          }else if(Clock::now()-backgroundPhaseStart>std::chrono::seconds(180+(aimOutput.empty()?0:recordStartTick/120)))stopBackground("Native forward warm-up did not reach its exact target",false);
         } else if(backgroundPhase==BackgroundPhase::Starting) {
           if(offlineExport&&backgroundPrimed&&backgroundFilmEof)stopBackground("Requested frame range completed during priming",true);
           else if(recordingState=="recording") {

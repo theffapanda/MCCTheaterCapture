@@ -81,7 +81,7 @@ internal sealed partial class ViewerWindow
                 var plan = new HighlightJobPlan
                 {
                     Name = request.GetProperty("name").GetString() ?? "Multikill highlights", Mode = request.GetProperty("mode").GetString() ?? "separate",
-                    Fov = request.GetProperty("fov").GetInt32(), ContinueOnError = request.GetProperty("continueOnError").GetBoolean(),
+                    Fov = request.GetProperty("fov").GetInt32(), FrameRate = request.TryGetProperty("frameRate",out var frameRate) ? frameRate.GetInt32() : 60, SmoothAim = request.TryGetProperty("smoothAim",out var smoothAim) && smoothAim.ValueKind == JsonValueKind.True, ContinueOnError = request.GetProperty("continueOnError").GetBoolean(),
                     Options = highlightScan.Options, Format = format,
                     OutputFormat = request.TryGetProperty("outputFormat",out var outputFormat) ? outputFormat.GetString() ?? "mp4" : "mp4",
                     OutputResolution = request.TryGetProperty("outputResolution",out var outputResolution) ? outputResolution.GetInt32() : 1440,

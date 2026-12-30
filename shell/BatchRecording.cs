@@ -88,6 +88,8 @@ internal sealed class BatchPlan
     public string SettingsSnapshot { get; set; } = "";
     public int Fov { get; set; } = 91;
     public int FrameRate { get; set; } = 60;
+    // Even out the rounded aim stored in Halo 3 films. Other titles ignore it.
+    public bool SmoothAim { get; set; }
     public string CaptureKind { get; set; } = "full";
     public HighlightOptions? HighlightOptions { get; set; }
     public HighlightFormat HighlightFormat { get; set; } = new();
@@ -170,6 +172,7 @@ internal sealed class BatchRecording : IDisposable
         if(plan.Items.Select(i=>i.Film).Distinct(StringComparer.OrdinalIgnoreCase).Any(film=>{var title=FilmTitle.Detect(film);return title==FilmTitle.Halo4||title==FilmTitle.Halo2A;}))signatureData+="|native-h4-h2a-hud-fonts-v1";
         if(plan.OutputFormat!="mp4")signatureData+="|container:"+plan.OutputFormat;
         if(plan.FrameRate!=60)signatureData+="|fps:"+plan.FrameRate;
+        if(plan.SmoothAim)signatureData+=HighlightCaptureCache.SmoothAimKey;
         if(plan.OutputResolution!=1440||plan.OutputQuality!="high")signatureData+=$"|video:{plan.OutputResolution}:{plan.OutputQuality}"+plan.Encoding.ExportKey(plan.OutputQuality);
         signatureData+=plan.Encoding.CaptureKey;
         var signature=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signatureData)));
@@ -258,7 +261,7 @@ internal sealed class BatchRecording : IDisposable
                     var info=new FileInfo(item.Film);
                     if(info.Length!=item.SourceBytes||info.LastWriteTimeUtc.ToString("O")!=item.SourceModified)throw new IOException("The source film changed after this job started.");
                     item.State="loading";item.File=file;Publish("capturing",$"Loading {index+1} of {Plan.Items.Count}: {item.Name}");
-                    using var job=new BackgroundRecording(executable,item.Film,Plan.MccRoot,session,Plan.SampleSeconds,file,Plan.SettingsSnapshot,Plan.Fov,frameRate:Plan.FrameRate,encoding:Plan.Encoding);
+                    using var job=new BackgroundRecording(executable,item.Film,Plan.MccRoot,session,Plan.SampleSeconds,file,Plan.SettingsSnapshot,Plan.Fov,frameRate:Plan.FrameRate,encoding:Plan.Encoding,smoothAim:Plan.SmoothAim);
                     active=job;
                     job.Changed+=status=>
                     {

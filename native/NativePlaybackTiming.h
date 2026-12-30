@@ -27,6 +27,9 @@ bool InitializeNativeWarmup(HMODULE module, void (*logger)(const char*, const ch
 bool BeginNativeWarmup(int32_t targetTick);
 bool NativeWarmupComplete(int32_t targetTick);
 void EnableNativeWarmup(bool enabled);
+// Halo 3: stops time while the warm-up still caps ticks at its target. Returns true once every
+// main-loop pass that began earlier has finished; call until then before ending the warm-up.
+bool HoldNativeWarmupClock();
 // Ticks before the warm-up target that are rendered one frame per tick so per-view history
 // (exposure, bloom) matches ordinary playback. Default 600 (10 s); 0 restores the old behaviour.
 void SetNativeWarmupSettleTicks(int32_t ticks);
@@ -36,3 +39,9 @@ void RetryNativeExportFrame();
 // Opening film ticks that a warm-up also renders one frame per tick: the engine sets up
 // per-frame camera state there that fast-forwarding leaves wrong for the rest of the film.
 void SetNativeWarmupHeadTicks(int32_t ticks);
+// Halo 3 scoped-aim smoothing (NativeAimSmoothing.h). A warm-up-only pass records the watched
+// player's aim: request it before InitializeNativeFrameStep, save it once the warm-up completes.
+void RequestNativeAimRecording();
+bool SaveNativeAimPath(const wchar_t* file, size_t& samples);
+// The video pass follows the smoothed path. Call before playback starts.
+bool LoadNativeAimPath(const wchar_t* file, size_t& samples);

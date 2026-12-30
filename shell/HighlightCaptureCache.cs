@@ -25,6 +25,9 @@ internal static class HighlightCaptureCache
         Remove(file);
     }
 
+    // Smoothed footage must never be reused for an unsmoothed export, or the reverse.
+    internal const string SmoothAimKey = "|smooth-aim-v1";
+
     // Entry.Frames counts film ticks; a 120 fps prefix holds two encoded frames per tick.
     internal static string KeyFor(string film, string filmHash, string mccRoot, string settings, int fov, string backend, CancellationToken token, int frameRate = 60, string captureKey = "")
     {

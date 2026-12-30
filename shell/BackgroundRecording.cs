@@ -18,15 +18,18 @@ internal sealed record BackgroundRecordingStatus(string State,string File,string
 
 internal sealed class BackgroundRecording : IDisposable
 {
-    private sealed class Pass(bool audio,string file)
+    private sealed class Pass(bool audio,string file,bool aim=false)
     {
         public readonly bool Audio=audio;
+        // Fast-forwards the film to log the recorded aim; File is that log, not a video.
+        public readonly bool Aim=aim;
         public readonly string File=file;
         public Process? Process;
         public string State="loading",Error="";
         public bool Done,Stopped,ResultOk;
         public long Frames,Captured,Repeated,Dropped;
-        public int TotalTicks;
+        public int TotalTicks,Tick;
+        public bool Warming;
         public JsonElement Recording;
         public readonly Stopwatch Clock=new();
         public long StartFrames;
@@ -45,7 +48,9 @@ internal sealed class BackgroundRecording : IDisposable
     private readonly FileStream reservation;
     private readonly CancellationTokenSource cancellation=new();
     private readonly TaskCompletionSource<BackgroundRecordingStatus> completion=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private Pass? audio,video;
+    private Pass? audio,video,aim;
+    // Halo 3 only: other titles render without smoothing.
+    private readonly bool smoothAim;
     private bool cancelled,disposed,audioCached;
     private int startRequested;
     private string videoPayloadHash="";
@@ -56,12 +61,13 @@ internal sealed class BackgroundRecording : IDisposable
     public BackgroundRecordingStatus Status {get {lock(commandGate)return status;}}
 
     private readonly ExportEncoding encoding;
-    public BackgroundRecording(string executable,string film,string mccRoot,string sessionDirectory,double? recordSeconds=null,string? outputFile=null,string? settingsIni=null,int fov=91,int startTick=0,int frameRate=60,ExportEncoding? encoding=null)
+    public BackgroundRecording(string executable,string film,string mccRoot,string sessionDirectory,double? recordSeconds=null,string? outputFile=null,string? settingsIni=null,int fov=91,int startTick=0,int frameRate=60,ExportEncoding? encoding=null,bool smoothAim=false)
     {
         this.executable=executable;this.film=film;this.mccRoot=mccRoot;this.sessionDirectory=sessionDirectory;
         this.recordSeconds=recordSeconds;this.settingsIni=settingsIni;this.fov=fov;this.startTick=startTick;this.frameRate=frameRate;
         this.encoding=encoding??new();this.encoding.Validate();
         var title=FilmTitle.Detect(film);
+        this.smoothAim=smoothAim&&title==FilmTitle.Halo3;
         isolatedAudioPass=title==FilmTitle.Halo4||title==FilmTitle.Halo2A;
         if(startTick<0||startTick>0&&(!recordSeconds.HasValue||recordSeconds<=0))throw new IOException("Ranged captures need a valid start tick and duration.");
         if(frameRate is not (60 or 120))throw new IOException("Choose 60 or 120 fps.");
@@ -77,12 +83,12 @@ internal sealed class BackgroundRecording : IDisposable
         {
             double target=TargetFrames;
             double Goal(Pass? p)=>p?.Audio==false?target*FramesPerTick:target; // video counts rendered frames, audio counts ticks
-            double Fraction(Pass? p)=>p?.Done==true?1:target>0?Math.Clamp((p?.Frames??0)/Goal(p),0,.99):0;
+            double Fraction(Pass? p)=>p?.Done==true?1:target>0?CaptureProgress.RangedFraction(p?.Tick??0,startTick,(p?.Frames??0)/Goal(p),target):0;
             double? Eta(Pass? p)=>p?.Done==true?0:p?.Fps is double fps&&fps>0&&target>0?Math.Max(0,(Goal(p)-p.Frames)/fps):null;
             double? renderEta=Eta(video),audioEta=audioCached?0:Eta(audio);
             double? eta=isolatedAudioPass?(audio?.Done==true?renderEta:null):CaptureProgress.ParallelRemaining(renderEta,audioEta);
             var state=phase??(video?.State=="recording"||audio?.State=="recording"?"recording":"loading");
-            var detail=message??(audio?.State=="warming"||video?.State=="warming"?"Advancing to the selected range without recording earlier footage":isolatedAudioPass&&audio?.Done!=true?"Capturing the game soundtrack before rendering video":audioCached?"Rendering video · cached audio":
+            var detail=message??(aim is {Done:false}?"Reading the recorded aim for smoothing":audio?.State=="warming"||video?.State=="warming"?"Advancing to the selected range without recording earlier footage":isolatedAudioPass&&audio?.Done!=true?"Capturing the game soundtrack before rendering video":audioCached?"Rendering video · cached audio":
                 video?.Done==true?"Video ready · capturing audio":
                 audio?.Done==true?"Audio ready · rendering video":"Capturing audio and rendering video together");
             status=new(state,status.File,detail,(video?.Frames??0)/(double)frameRate,video?.Frames??0,video?.Dropped??0,null,
@@ -100,6 +106,7 @@ internal sealed class BackgroundRecording : IDisposable
     {
         string error="";
         string audioFile=Path.Combine(sessionDirectory,"audio-pass-"+Guid.NewGuid().ToString("N")+".mp4");
+        string aimFile=Path.Combine(sessionDirectory,"aim-pass-"+Guid.NewGuid().ToString("N")+".aim");
         string videoFile=Path.Combine(sessionDirectory,"video-pass-"+Guid.NewGuid().ToString("N")+".mp4");
         string muxFile=Path.Combine(Path.GetDirectoryName(status.File)!,"."+Path.GetFileNameWithoutExtension(status.File)+"-"+Guid.NewGuid().ToString("N")+".partial.mp4");
         string? cachePath=null;
@@ -123,7 +130,13 @@ internal sealed class BackgroundRecording : IDisposable
             // engine competes for the GPU. Finish their normal-speed soundtrack
             // with exclusive rendering before starting the frame-stepped pass.
             if(isolatedAudioPass)await audioTask;
-            var videoTask=RunPass(video,Path.Combine(sessionDirectory,"video"));
+            async Task RenderVideo()
+            {
+                // Smoothing looks ahead, so the aim of the whole range is read before the first frame renders.
+                if(smoothAim){aim=new(false,aimFile,true);Update();await RunPass(aim,Path.Combine(sessionDirectory,"aim"));}
+                await RunPass(video,Path.Combine(sessionDirectory,"video"));
+            }
+            var videoTask=RenderVideo();
             await Task.WhenAll(audioTask,videoTask);
             cancellation.Token.ThrowIfCancellationRequested();
             if(!audioCached)
@@ -165,7 +178,7 @@ internal sealed class BackgroundRecording : IDisposable
         }
         catch(Exception failure)
         {
-            error=new[]{audio?.Error,video?.Error}.FirstOrDefault(e=>!string.IsNullOrEmpty(e)&&e!="The operation was canceled."&&e!="A task was canceled.")??failure.Message;
+            error=new[]{audio?.Error,aim?.Error,video?.Error}.FirstOrDefault(e=>!string.IsNullOrEmpty(e)&&e!="The operation was canceled."&&e!="A task was canceled.")??failure.Message;
             // A cached soundtrack that failed final verification must not be reused by the next retry.
             if(audioCached&&!cancelled&&cachePath!=null&&video?.Done==true)
                 foreach(string file in new[]{cachePath,cachePath+".sha256"})
@@ -174,7 +187,7 @@ internal sealed class BackgroundRecording : IDisposable
         }
         finally
         {
-            foreach(string file in new[]{audioFile,audioFile+".ticks",syncedAudioFile,videoFile,muxFile})
+            foreach(string file in new[]{audioFile,audioFile+".ticks",syncedAudioFile,aimFile,videoFile,muxFile})
                 try{if(File.Exists(file))File.Delete(file);}catch(Exception failure)when(failure is IOException or UnauthorizedAccessException){Log("shell-errors.log",failure.Message);}
             Log("background-process.jsonl",JsonSerializer.Serialize(new{type="finished",cancelled,error,utc=DateTimeOffset.UtcNow}));
             Notify();try{reservation.Dispose();}finally{completion.TrySetResult(status);}
@@ -184,12 +197,21 @@ internal sealed class BackgroundRecording : IDisposable
     {
         var info=new ProcessStartInfo(executable){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(executable)!,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8};
         void Arg(string name,string value){info.ArgumentList.Add(name);info.ArgumentList.Add(value);}
-        Arg("--background","true");Arg("--film",film);Arg("--title",FilmTitle.Detect(film).EngineFolder);Arg("--mcc-root",mccRoot);Arg("--output",directory);Arg("--record-output",pass.File);
-        Arg(pass.Audio?"--audio-only":"--video-only","true");if(!pass.Audio&&frameRate!=60)Arg("--frame-rate",frameRate.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        if(!pass.Audio&&!encoding.CaptureIsDefault){Arg("--video-bitrate",encoding.CaptureBitrateMbps.ToString(System.Globalization.CultureInfo.InvariantCulture));Arg("--keyframe-half-seconds",encoding.KeyframeHalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));}Arg("--fov",fov.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Arg("--background","true");Arg("--film",film);Arg("--title",FilmTitle.Detect(film).EngineFolder);Arg("--mcc-root",mccRoot);Arg("--output",directory);Arg(pass.Aim?"--aim-output":"--record-output",pass.File);
+        Arg(pass.Audio?"--audio-only":"--video-only","true");if(!pass.Audio&&!pass.Aim&&frameRate!=60)Arg("--frame-rate",frameRate.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if(!pass.Audio&&!pass.Aim&&aim?.Done==true)Arg("--aim-path",aim.File);
+        if(!pass.Audio&&!pass.Aim&&!encoding.CaptureIsDefault){Arg("--video-bitrate",encoding.CaptureBitrateMbps.ToString(System.Globalization.CultureInfo.InvariantCulture));Arg("--keyframe-half-seconds",encoding.KeyframeHalfSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));}Arg("--fov",fov.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if(settingsIni!=null)Arg("--settings-ini",settingsIni);
-        if(recordSeconds is >0)Arg("--record-seconds",recordSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        if(startTick>0)Arg("--record-start-tick",startTick.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if(pass.Aim)
+        {
+            // Nothing is recorded, so render small and skip the picture-settling frames. A few ticks past
+            // the range let its last frames be smoothed; the backend stops at the end of the film.
+            int end=recordSeconds is >0?startTick+(int)Math.Ceiling(recordSeconds.Value*60)+10:43200*60;
+            Arg("--width","640");Arg("--height","360");Arg("--warmup-settle-ticks","0");Arg("--warmup-head-ticks","0");
+            Arg("--record-seconds","1");Arg("--record-start-tick",Math.Clamp(end,3,43200*60).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        if(!pass.Aim&&recordSeconds is >0)Arg("--record-seconds",recordSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if(!pass.Aim&&startTick>0)Arg("--record-start-tick",startTick.ToString(System.Globalization.CultureInfo.InvariantCulture));
         try
         {
             Directory.CreateDirectory(directory);
@@ -198,7 +220,7 @@ internal sealed class BackgroundRecording : IDisposable
                 cancellation.Token.ThrowIfCancellationRequested();
                 pass.Process=new Process{StartInfo=info};if(!pass.Process.Start())throw new IOException("Cannot start native export pass.");
             }
-            Log("background-process.jsonl",JsonSerializer.Serialize(new{type="started",pass=pass.Audio?"audio":"video",processId=pass.Process.Id,executable,film,file=pass.File,utc=DateTimeOffset.UtcNow}));
+            Log("background-process.jsonl",JsonSerializer.Serialize(new{type="started",pass=pass.Audio?"audio":pass.Aim?"aim":"video",processId=pass.Process.Id,executable,film,file=pass.File,utc=DateTimeOffset.UtcNow}));
             var stdout=ReadOutput(pass,pass.Process.StandardOutput);
             var stderr=DrainErrors(pass.Process.StandardError);
             var exited=pass.Process.WaitForExitAsync();
@@ -214,7 +236,12 @@ internal sealed class BackgroundRecording : IDisposable
             }
             await exited;await Task.WhenAll(stdout,stderr);
             cancellation.Token.ThrowIfCancellationRequested();
-            if(pass.Process.ExitCode!=0||!pass.ResultOk||!pass.Stopped||pass.Error.Length>0||pass.Frames<=0||pass.Dropped!=0||
+            if(pass.Aim)
+            {
+                if(pass.Process.ExitCode!=0||!pass.ResultOk||pass.Error.Length>0||!File.Exists(pass.File))
+                    throw new IOException("The recorded aim could not be read for smoothing."+(pass.Error.Length>0?" "+pass.Error:"")+" Turn off Smooth scoped aim to export without it.");
+            }
+            else if(pass.Process.ExitCode!=0||!pass.ResultOk||!pass.Stopped||pass.Error.Length>0||pass.Frames<=0||pass.Dropped!=0||
                 (!pass.Audio&&(pass.Captured!=pass.Frames||pass.Repeated!=0))||!File.Exists(pass.File))
                 throw new IOException(pass.Error.Length>0?pass.Error:$"The {(pass.Audio?"audio":"video")} pass did not validate successfully.");
             lock(commandGate){pass.Done=true;Update();}
@@ -232,11 +259,11 @@ internal sealed class BackgroundRecording : IDisposable
         while((line=await reader.ReadLineAsync())!=null)
         {
             if(line.Length>65536)throw new IOException("Native export returned an oversized event.");
-            Log(pass.Audio?"audio-pass-events.jsonl":"video-pass-events.jsonl",line);
+            Log(pass.Audio?"audio-pass-events.jsonl":pass.Aim?"aim-pass-events.jsonl":"video-pass-events.jsonl",line);
             using var document=JsonDocument.Parse(line);var value=document.RootElement;
             // Keep effective render/visibility telemetry available in the public
             // event log; pass-specific output and intermediate results stay separate.
-            if(!pass.Audio&&value.TryGetProperty("type",out var eventType)&&eventType.GetString() is "telemetry" or "window")
+            if(!pass.Audio&&!pass.Aim&&value.TryGetProperty("type",out var eventType)&&eventType.GetString() is "telemetry" or "window")
                 Log("backend-events.jsonl",line);
             string S(string key)=>value.TryGetProperty(key,out var p)&&p.ValueKind==JsonValueKind.String?p.GetString()??"":"";
             long N(string key)=>value.TryGetProperty(key,out var p)&&p.TryGetInt64(out long n)?n:0;
@@ -244,14 +271,17 @@ internal sealed class BackgroundRecording : IDisposable
             {
                 switch(S("type"))
                 {
-                    case "telemetry":pass.TotalTicks=(int)N("totalTicks");break;
+                    case "telemetry":pass.TotalTicks=(int)N("totalTicks");pass.Tick=(int)N("tick");break;
                     case "error":pass.Error=S("message");break;
-                    case "status":if(S("phase")=="warming")pass.State="warming";break;
+                    case "aimPath":pass.ResultOk=value.TryGetProperty("ok",out var saved)&&saved.ValueKind==JsonValueKind.True;break;
+                    case "status":if(S("phase")=="warming"){pass.State="warming";pass.Warming=true;}break;
                     case "backgroundResult":
                         pass.ResultOk=value.TryGetProperty("ok",out var ok)&&ok.ValueKind==JsonValueKind.True&&N("initialFilmTick")==startTick;
                         pass.TotalTicks=(int)N("totalTicks");break;
                     case "recording":
-                        pass.State=S("state");pass.Frames=N("frames");pass.Captured=N("capturedFrames");pass.Repeated=N("repeatedFrames");pass.Dropped=N("droppedFrames");
+                        // The backend keeps reporting an idle recorder while it advances to the
+                        // start tick; that must not erase the warming state shown to the user.
+                        pass.State=S("state");if(pass.State=="idle"&&pass.Warming)pass.State="warming";else pass.Warming=false;pass.Frames=N("frames");pass.Captured=N("capturedFrames");pass.Repeated=N("repeatedFrames");pass.Dropped=N("droppedFrames");
                         if(pass.State=="recording"&&!pass.Clock.IsRunning){pass.StartFrames=pass.Frames;pass.Clock.Start();}
                         if(pass.State=="stopped"){pass.Stopped=true;pass.Clock.Stop();pass.Recording=value.Clone();}
                         if(pass.State=="error")pass.Error=S("error");
@@ -312,7 +342,7 @@ internal sealed class BackgroundRecording : IDisposable
     private void Log(string name,string line){try{lock(logGate)File.AppendAllText(Path.Combine(sessionDirectory,name),line+Environment.NewLine);}catch(Exception e)when(e is IOException or UnauthorizedAccessException){}}
     private void CommandAll()
     {
-        lock(commandGate)foreach(var pass in new[]{audio,video})
+        lock(commandGate)foreach(var pass in new[]{audio,aim,video})
             try{if(pass?.Process is {HasExited:false} process){process.StandardInput.WriteLine("{\"command\":\"close\"}");process.StandardInput.Flush();}}
             catch(Exception e)when(e is IOException or InvalidOperationException){Log("shell-errors.log",e.Message);}
     }
@@ -411,7 +441,8 @@ internal static class BackgroundRecordingCli
                 throw new IOException("--record-start-tick must be a non-negative film tick.");
             using var job=new BackgroundRecording(nativeHost,film,mccRoot,session,seconds,Argument(args,"--record-output"),Program.SettingsIniPath(args),Program.FovDegrees(args,savedFov),startTick,frameRate:int.TryParse(Argument(args,"--frame-rate"),out var fps)?fps:60,
                 encoding:new ExportEncoding{CaptureBitrateMbps=int.TryParse(Argument(args,"--video-bitrate"),out var mbps)?mbps:50,
-                    KeyframeSeconds=double.TryParse(Argument(args,"--keyframe-seconds"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var gop)?gop:.5});
+                    KeyframeSeconds=double.TryParse(Argument(args,"--keyframe-seconds"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var gop)?gop:.5},
+                smoothAim:bool.TryParse(Argument(args,"--smooth-aim"),out var smooth)&&smooth);
             job.Changed+=value=>{lock(gate)events.Add(new{type="background-recording",elapsedSeconds=clock.Elapsed.TotalSeconds,utc=DateTimeOffset.UtcNow,detail=value});};
             job.Start();
             if(double.TryParse(Argument(args,"--auto-close-seconds"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var watchdog)&&watchdog>0&&await Task.WhenAny(job.Completion,Task.Delay(TimeSpan.FromSeconds(watchdog)))!=job.Completion)await job.CancelAsync();
