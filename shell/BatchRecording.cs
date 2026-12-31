@@ -84,6 +84,8 @@ internal sealed class BatchPlan
     public ExportEncoding Encoding { get; set; } = new();
     public string MccRoot { get; set; } = "";
     public string OutputDirectory { get; set; } = "";
+    // Scratch folder for parts and join files. Empty keeps them in ".parts" inside the output folder.
+    public string WorkDirectory { get; set; } = "";
     public string? SettingsIni { get; set; }
     public string SettingsSnapshot { get; set; } = "";
     public int Fov { get; set; } = 91;
@@ -194,6 +196,14 @@ internal sealed class BatchRecording : IDisposable
         if(new[]{"CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9","LPT1","LPT2","LPT3","LPT4","LPT5","LPT6","LPT7","LPT8","LPT9"}.Contains(stem,StringComparer.OrdinalIgnoreCase))cleaned="_"+cleaned;
         return string.IsNullOrWhiteSpace(cleaned)?"Theater reel":cleaned;
     }
+    internal static string ScratchFolder(BatchPlan plan)=>plan.WorkDirectory.Length>0?plan.WorkDirectory:Path.Combine(plan.OutputDirectory,".parts");
+    // Every export shares the output folder: the first unused "name.ext", then "name (2).ext" and so on.
+    internal static string FreeFile(string folder,string stem,string extension)
+    {
+        var file=Path.Combine(folder,stem+"."+extension);
+        for(int copy=2;File.Exists(file);copy++)file=Path.Combine(folder,$"{stem} ({copy}).{extension}");
+        return file;
+    }
     internal static BatchPlan Read(string path)=>JsonSerializer.Deserialize<BatchPlan>(File.ReadAllText(path),Json)??throw new IOException("Empty batch job.");
     internal static void Save(string path,BatchPlan plan)
     {
@@ -215,12 +225,13 @@ internal sealed class BatchRecording : IDisposable
     }
     private async Task Run()
     {
-        FileStream? jobLock=null;
+        FileStream? jobLock=null;string? scratch=null;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(checkpoint)!);
             jobLock=new FileStream(checkpoint+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose);
             Validate(Plan);
+            scratch=ScratchFolder(Plan);
             if(!File.Exists(executable))throw new FileNotFoundException("Native capture backend is missing.",executable);
             Directory.CreateDirectory(Plan.OutputDirectory);
             // Probe write access before launching any renderer.
@@ -243,17 +254,20 @@ internal sealed class BatchRecording : IDisposable
                     Path.Combine(Path.GetDirectoryName(checkpoint)!,"sessions","estimate"),Plan.Items[i].Film,Plan.MccRoot,Plan.SettingsSnapshot,Plan.Fov,Plan.SampleSeconds,isolatedAudioPass:isolatedAudioPass[i]));}
                 catch(IOException){audioCached[i]=false;}
             }
-            for(int index=0;index<Plan.Items.Count;index++)
+            // A delivered combined reel no longer has its parts, and nothing is left to capture.
+            bool delivered=Plan.Mode=="combined"&&Plan.Items.All(i=>i.State=="completed")&&await ReusableCombined(Plan.CombinedFile,Plan.CombinedSha256,cancellation.Token);
+            for(int index=0;!delivered&&index<Plan.Items.Count;index++)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
                 Plan.ActiveIndex=index;Plan.ActiveProgress=0;Plan.EstimatedSecondsRemaining=null;Plan.CurrentFilmSecondsRemaining=null;var item=Plan.Items[index];
                 if(item.State=="completed"&&File.Exists(item.File)&&item.Sha256.Length>0&&Hash(item.File)==item.Sha256)continue;
                 item.State="queued";item.Error="";
-                // Every attempt has a fresh filename; partial and existing files are preserved.
-                var clipFolder=Plan.Mode=="combined"?Path.Combine(Plan.OutputDirectory,".parts"):Plan.OutputDirectory;
-                var captureFolder=Plan.OutputFormat=="mp4"&&Plan.OutputResolution==1440&&Plan.OutputQuality=="high"?clipFolder:Path.Combine(Plan.OutputDirectory,".parts");
-                Directory.CreateDirectory(captureFolder);
-                var file=Path.Combine(captureFolder,$"{index+1:000}-{SafeName(Path.GetFileNameWithoutExtension(item.Name))}-{Guid.NewGuid().ToString("N")[..6]}.mp4");
+                // Every export shares the output folder, so a film is saved under its own name, numbered when that
+                // name is taken. Scratch files get a fresh name per attempt; partial and existing files are preserved.
+                bool direct=Plan.Mode!="combined"&&Plan.OutputFormat=="mp4"&&Plan.OutputResolution==1440&&Plan.OutputQuality=="high";
+                var stem=SafeName(Path.GetFileNameWithoutExtension(item.Name));
+                Directory.CreateDirectory(direct?Plan.OutputDirectory:scratch);
+                var file=direct?FreeFile(Plan.OutputDirectory,stem,"mp4"):Path.Combine(scratch,$"{index+1:000}-{stem}-{Guid.NewGuid().ToString("N")[..6]}.mp4");
                 var session=Path.Combine(Path.GetDirectoryName(checkpoint)!,"sessions",$"{index+1:000}-{Guid.NewGuid():N}");
                 try
                 {
@@ -280,10 +294,12 @@ internal sealed class BatchRecording : IDisposable
                     cancellation.Token.ThrowIfCancellationRequested();
                     if(!result.Complete)throw new IOException(result.Message);
                     Publish("finalizing",$"Preparing {Plan.OutputResolution}p export: {item.Name}");
-                    var profiled=await DeliverVideoProfile(file,Plan.OutputResolution,Plan.OutputQuality,Plan.Encoding,clipFolder,cancellation.Token);
-                    item.File=await DeliverContainer(profiled,Plan.OutputFormat,clipFolder,cancellation.Token);
-                    if(item.File!=file)File.Delete(file);
-                    if(profiled!=file&&profiled!=item.File)File.Delete(profiled);
+                    var profiled=await DeliverVideoProfile(file,Plan.OutputResolution,Plan.OutputQuality,Plan.Encoding,scratch,cancellation.Token);
+                    var finished=await DeliverContainer(profiled,Plan.OutputFormat,scratch,cancellation.Token);
+                    if(finished!=file)File.Delete(file);
+                    if(profiled!=file&&profiled!=finished)File.Delete(profiled);
+                    if(Plan.Mode!="combined"&&!direct){var saved=FreeFile(Plan.OutputDirectory,stem,Plan.OutputFormat);File.Move(finished,saved,false);finished=saved;}
+                    item.File=finished;
                     item.State="completed";item.Frames=result.Frames;item.DurationSeconds=result.DurationSeconds;item.Sha256=Hash(item.File);item.Error="";
                     Publish("capturing",$"Saved {index+1} of {Plan.Items.Count}: {item.Name}");
                 }
@@ -304,6 +320,9 @@ internal sealed class BatchRecording : IDisposable
                     Publish("joining","Joining clips and adding a chapter for each film\u2026");
                     Plan.CombinedFile=await Join(Plan,cancellation.Token);Plan.CombinedSha256=Hash(Plan.CombinedFile);
                 }
+                // The reel is the only deliverable; its parts would otherwise pile up beside every other export.
+                if(Plan.Mode=="combined")foreach(var part in Plan.Items.Select(i=>i.File).Where(f=>string.Equals(Path.GetDirectoryName(f),scratch,StringComparison.OrdinalIgnoreCase)))
+                    try{File.Delete(part);}catch(Exception error)when(error is IOException or UnauthorizedAccessException){}
             }
             Plan.Finished=true;Publish("completed",Plan.Mode=="separate"?$"Saved {Plan.Items.Count} MP4s.":Plan.Mode=="both"?$"Saved {Plan.Items.Count} MP4s and the combined reel.":"Saved your combined reel with film chapters.");
         }
@@ -313,7 +332,13 @@ internal sealed class BatchRecording : IDisposable
             Plan.Finished=true;Publish("cancelled","Job cancelled. Completed clips are kept; retry to continue unfinished work.");
         }
         catch(Exception error){Plan.Finished=true;Plan.State="failed";Plan.Message=error.Message;if(jobLock!=null)Publish("failed",error.Message);else Changed?.Invoke(Plan);}
-        finally{active=null;jobLock?.Dispose();}
+        finally
+        {
+            active=null;
+            // Removed only when empty: the parts of an unfinished job stay for its retry.
+            if(scratch!=null)try{Directory.Delete(scratch);}catch(Exception error)when(error is IOException or UnauthorizedAccessException){}
+            jobLock?.Dispose();
+        }
     }
     public async Task CancelAsync()
     {
@@ -353,8 +378,8 @@ internal sealed class BatchRecording : IDisposable
     {
         var infos=new List<MediaInfo>();foreach(var item in plan.Items){token.ThrowIfCancellationRequested();infos.Add(await Probe(item.File,token));}
         if(infos.Select(i=>i.Signature).Distinct().Count()!=1)throw new IOException("Capture streams differ. Create a new job with the same capture settings for every film.");
-        var joinFolder=Path.Combine(plan.OutputDirectory,".parts");Directory.CreateDirectory(joinFolder);
-        var attempt=Guid.NewGuid().ToString("N");var list=Path.Combine(joinFolder,attempt+".ffconcat");var metadata=Path.Combine(joinFolder,attempt+".ffmetadata");
+        var joinFolder=ScratchFolder(plan);Directory.CreateDirectory(joinFolder);
+        var attempt=Guid.NewGuid().ToString("N");var list=Path.Combine(joinFolder,attempt+".ffconcat");var metadata=Path.Combine(joinFolder,attempt+".ffmetadata");var log=Path.Combine(joinFolder,attempt+".log");
         var concat=new StringBuilder("ffconcat version 1.0\n");var chapters=new StringBuilder(";FFMETADATA1\ntitle="+MetadataText(plan.Name)+"\n");double begin=0;
         for(int i=0;i<plan.Items.Count;i++)
         {
@@ -367,7 +392,7 @@ internal sealed class BatchRecording : IDisposable
         var temporary=Path.Combine(joinFolder,attempt+".partial.mp4");
         // Preserve the concat demuxer's timeline and AAC priming edit. Without
         // copyts FFmpeg shifts video by one AAC packet while audio starts at zero.
-        await Execute(FindTool("ffmpeg")??throw new IOException("ffmpeg.exe is missing."),new[]{"-hide_banner","-v","error","-nostdin","-n","-copyts","-f","concat","-safe","0","-i",list,"-f","ffmetadata","-i",metadata,"-map","0:v:0","-map","0:a:0","-map_metadata","1","-map_chapters","1","-c","copy","-avoid_negative_ts","disabled","-movie_timescale","48000","-movflags","+faststart",temporary},token,Path.Combine(joinFolder,attempt+".log"));
+        await Execute(FindTool("ffmpeg")??throw new IOException("ffmpeg.exe is missing."),new[]{"-hide_banner","-v","error","-nostdin","-n","-copyts","-f","concat","-safe","0","-i",list,"-f","ffmetadata","-i",metadata,"-map","0:v:0","-map","0:a:0","-map_metadata","1","-map_chapters","1","-c","copy","-avoid_negative_ts","disabled","-movie_timescale","48000","-movflags","+faststart",temporary},token,log);
         var merged=await Probe(temporary,token);
         if(merged.Frames!=infos.Sum(i=>i.Frames)||Math.Abs(merged.Seconds-infos.Sum(i=>i.Seconds))>0.25+infos.Count*0.05||merged.Chapters!=plan.Items.Count)throw new IOException("Combined MP4 did not pass frame, duration and chapter validation. Source clips are kept for retry.");
         if(Math.Abs(merged.VideoStart)>1.0/48000||Math.Abs(merged.AudioStart)>1.0/48000)throw new IOException("Combined MP4 stream origins are not aligned. Source clips are kept for retry.");
@@ -376,9 +401,11 @@ internal sealed class BatchRecording : IDisposable
         var originalTemporary=temporary;
         temporary=await DeliverContainer(temporary,plan.OutputFormat,joinFolder,token);
         if(temporary!=originalTemporary)File.Delete(originalTemporary);
-        var output=Path.Combine(plan.OutputDirectory,SafeName(plan.Name)+"."+plan.OutputFormat);
-        for(int suffix=1;File.Exists(output);suffix++)output=Path.Combine(plan.OutputDirectory,$"{SafeName(plan.Name)} ({suffix}).{plan.OutputFormat}");
-        File.Move(temporary,output,false);return output;
+        var output=FreeFile(plan.OutputDirectory,SafeName(plan.Name),plan.OutputFormat);
+        File.Move(temporary,output,false);
+        // The join's own notes are only worth keeping when it failed.
+        foreach(var used in new[]{list,metadata,log})try{File.Delete(used);}catch(Exception error)when(error is IOException or UnauthorizedAccessException){}
+        return output;
     }
     internal static void ValidateOutputFormat(string format)
     {

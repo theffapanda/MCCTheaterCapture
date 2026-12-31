@@ -63,9 +63,8 @@ internal sealed class Preferences
     public bool ShowPlayerName { get; set; }
     public bool BackgroundRecording { get; set; }
     public int FovDegrees { get; set; } = 91;
+    // The recordings folder: full films are saved here, and every clip in its "Clips" folder.
     public string BatchOutputRoot { get; set; } = Path.Combine(MCCTheaterCapture.BackgroundRecording.DownloadsFolder(),"Theater Exports");
-    // Folder that receives automatic clips. Empty = "Automatic clips" inside the export folder.
-    public string AutoClipFolder { get; set; } = "";
 }
 
 internal sealed record Recording(string Id, string Name, string Map, long Bytes, string Modified, bool CanDecode,
@@ -335,11 +334,9 @@ internal sealed partial class ViewerWindow : Window
                     if(HighlightRunning||batchRecording?.IsRunning==true)throw new IOException("Finish the current scan or export before adding more films.");
                     result=ImportBatchFilms(e.AdditionalObjects.OfType<CoreWebView2File>().Select(file=>file.Path));break;
                 case "batch-output-folder":
-                    var outputDialog=new OpenFolderDialog{Title="Choose where batch exports will be saved",Multiselect=false};
-                    if(Directory.Exists(preferences.BatchOutputRoot))outputDialog.InitialDirectory=preferences.BatchOutputRoot;
-                    if(outputDialog.ShowDialog(this)==true)
+                    if(PickRecordingsFolder())
                     {
-                        preferences.BatchOutputRoot=outputDialog.FolderName;SavePreferences();
+                        PublishMonitoring(); // Clips move with the recordings folder.
                         // A started job freezes its destination. If it never delivered a film (e.g. it failed because the
                         // folder was not writable), move it to a fresh draft so the new folder is actually used.
                         if(batchRecording?.IsRunning!=true&&batchDraft.Signature.Length>0&&batchDraft.CombinedFile.Length==0&&!batchDraft.Items.Any(i=>i.State=="completed"))
@@ -503,7 +500,7 @@ internal sealed partial class ViewerWindow : Window
         plan.Name=string.IsNullOrWhiteSpace(plan.Name)?"Theater reel":plan.Name.Trim();
         plan.MccRoot=string.IsNullOrWhiteSpace(preferences.Maps)?"":FilmTitle.InstallationRoot(preferences.Maps);
         plan.SettingsIni=Program.SettingsIniPath(args);
-        plan.OutputDirectory=Path.Combine(preferences.BatchOutputRoot,BatchRecording.SafeName(plan.Name)+"-"+plan.Id[..8]);
+        plan.OutputDirectory=preferences.BatchOutputRoot; // One folder for every export; films are saved under their own names.
     }
     private async Task StartBatch(BatchPlan plan)
     {

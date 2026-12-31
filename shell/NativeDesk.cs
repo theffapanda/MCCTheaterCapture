@@ -279,8 +279,7 @@ internal sealed partial class ViewerWindow
     }
     private void NativePickDestination()
     {
-        NativeRequireEditable();var dialog=new OpenFolderDialog{Title="Choose export folder"};if(Directory.Exists(preferences.BatchOutputRoot))dialog.InitialDirectory=preferences.BatchOutputRoot;
-        if(dialog.ShowDialog(this)==true){preferences.BatchOutputRoot=dialog.FolderName;SavePreferences();RefreshNativeDesk();}
+        NativeRequireEditable();if(PickRecordingsFolder()){RefreshNativeDesk();RefreshNativeMonitoring();}
     }
 
     private void BuildNativeHighlights()

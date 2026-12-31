@@ -6,17 +6,56 @@ using System.Text.Json;
 namespace MCCTheaterCapture;
 
 // File manager for the Auto clipping tab: lists every clip under the
-// "Automatic clips" folder and lets the user open, reveal, rename or recycle it.
+// "Clips" folder and lets the user open, reveal, rename or recycle it.
 internal sealed partial class ViewerWindow
 {
     private static readonly string[] AutoClipExtensions = { ".mp4", ".mov" };
-    private string AutoClipRoot => string.IsNullOrWhiteSpace(preferences.AutoClipFolder) ? Path.Combine(preferences.BatchOutputRoot, "Automatic clips") : preferences.AutoClipFolder;
+    // The one folder for every clip, automatic or exported by hand. Full films are saved beside it.
+    private string ClipsRoot => Path.Combine(preferences.BatchOutputRoot, "Clips");
+
+    // Asks for the recordings folder, which holds full films and the Clips folder. Jobs that already
+    // started keep the folder they were given.
+    private bool PickRecordingsFolder()
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose the recordings folder. Clips are saved in its Clips folder.", Multiselect = false };
+        if (Directory.Exists(preferences.BatchOutputRoot)) dialog.InitialDirectory = preferences.BatchOutputRoot;
+        if (dialog.ShowDialog(this) != true) return false;
+        preferences.BatchOutputRoot = dialog.FolderName; SavePreferences();
+        return true;
+    }
+
+    // Automatic clips used to have a folder of their own. Rename it once so earlier clips stay in the
+    // list, and point the saved records at the new place.
+    private void AdoptLegacyClipFolder()
+    {
+        string legacy = Path.GetFullPath(Path.Combine(preferences.BatchOutputRoot, "Automatic clips")), clips = Path.GetFullPath(ClipsRoot);
+        var films = filmMonitor!.Data.Films;
+        try
+        {
+            // An unfinished export still writes to the folder saved in its checkpoint, so wait for it.
+            bool pending = films.Any(f => f.JobPath.Length > 0 && f.State is not ("exported" or "dismissed"));
+            if (!pending && Directory.Exists(legacy) && !Directory.Exists(clips)) Directory.Move(legacy, clips);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        bool changed = false;
+        foreach (var film in films)
+        {
+            foreach (var clip in film.Clips.Where(c => c.File.StartsWith(legacy + "\\", StringComparison.OrdinalIgnoreCase) && !File.Exists(c.File)))
+            {
+                string moved = Path.Combine(clips, clip.File[(legacy.Length + 1)..]);
+                if (File.Exists(moved)) { clip.File = moved; changed = true; }
+            }
+            if (string.Equals(film.OutputDirectory, legacy, StringComparison.OrdinalIgnoreCase) && !Directory.Exists(legacy) && Directory.Exists(clips))
+            { film.OutputDirectory = clips; changed = true; }
+        }
+        if (changed) filmMonitor.Save();
+    }
     // Only the clips of the film that is exporting right now are off limits; every clip shares one folder.
     private bool AutoClipBusy(string path) => monitorRecording?.Plan.Clips.Any(c => string.Equals(c.File, path, StringComparison.OrdinalIgnoreCase)) == true;
 
     private object AutoClipListing()
     {
-        string root = AutoClipRoot;
+        string root = ClipsRoot;
         var files = new List<(DateTime modified, object file)>();
         if (Directory.Exists(root))
         {
@@ -49,10 +88,10 @@ internal sealed partial class ViewerWindow
 
     private string AutoClipPath(JsonElement request)
     {
-        string root = Path.GetFullPath(AutoClipRoot).TrimEnd('\\') + "\\";
+        string root = Path.GetFullPath(ClipsRoot).TrimEnd('\\') + "\\";
         string path = Path.GetFullPath(request.GetProperty("path").GetString() ?? "");
         if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !AutoClipExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
-            throw new IOException("That file is not in the Automatic clips folder.");
+            throw new IOException("That file is not in the Clips folder.");
         if (!File.Exists(path)) throw new IOException("This clip is no longer available. It may have been moved or deleted.");
         return path;
     }
@@ -69,16 +108,14 @@ internal sealed partial class ViewerWindow
         if (type == "autoclips-list") return AutoClipListing();
         if (type == "autoclips-folder")
         {
-            Directory.CreateDirectory(AutoClipRoot);
-            Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true, ArgumentList = { AutoClipRoot } });
+            Directory.CreateDirectory(ClipsRoot);
+            Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true, ArgumentList = { ClipsRoot } });
             return null;
         }
         if (type == "autoclips-pick-folder")
         {
-            // Clips are saved directly into the chosen folder. An export that is already running finishes where it started.
-            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose where automatic clips are saved" };
-            if (Directory.Exists(AutoClipRoot)) dialog.InitialDirectory = AutoClipRoot;
-            if (dialog.ShowDialog(this) == true) { preferences.AutoClipFolder = dialog.FolderName; SavePreferences(); PublishMonitoring(); }
+            // Clips share the recordings folder with full films. An export that is already running finishes where it started.
+            if (PickRecordingsFolder()) { PublishMonitoring(); PublishBatch(); }
             return AutoClipListing();
         }
         string path = AutoClipPath(request);
@@ -142,7 +179,7 @@ internal sealed partial class ViewerWindow
 
     private string AutoClipStreamUrl(string path)
     {
-        string root = Path.GetFullPath(AutoClipRoot).TrimEnd('\\');
+        string root = Path.GetFullPath(ClipsRoot).TrimEnd('\\');
         string relative = Path.GetRelativePath(root, path);
         string encoded = string.Join("/", relative.Split('\\', '/').Select(Uri.EscapeDataString));
         return $"https://{AutoClipHost}/{encoded}";
@@ -162,7 +199,7 @@ internal sealed partial class ViewerWindow
     {
         try
         {
-            string root = Path.GetFullPath(AutoClipRoot).TrimEnd('\\') + "\\";
+            string root = Path.GetFullPath(ClipsRoot).TrimEnd('\\') + "\\";
             string relative = string.Join("\\", uri.AbsolutePath.TrimStart('/').Split('/').Select(Uri.UnescapeDataString));
             string path = Path.GetFullPath(Path.Combine(root, relative));
             if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !AutoClipExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase) || !File.Exists(path))

@@ -18,10 +18,11 @@ internal sealed class HighlightJobPlan
     public ExportEncoding Encoding { get; set; } = new();
     public string MccRoot { get; set; } = "";
     public string OutputDirectory { get; set; } = "";
-    // Automatic clips: scratch files and clip manifests go here so the output folder holds only
-    // finished clips. Empty keeps them beside the clips (".parts" and clip.mp4.json).
+    // Scratch files, clip manifests and the parts of a combined reel go here so the shared output
+    // folder holds only finished clips. Empty keeps them beside the clips (".parts" and clip.mp4.json).
     public string WorkDirectory { get; set; } = "";
-    // Automatic clips: readable file name stem ("<prefix> <medal>"). Empty keeps numbered names.
+    // Automatic clips: readable file name stem ("<prefix> <medal>"). Empty names clips after the reel
+    // when there is a work folder, and keeps numbered names otherwise.
     public string FilePrefix { get; set; } = "";
     public string? SettingsIni { get; set; }
     public string SettingsSnapshot { get; set; } = "";
@@ -212,7 +213,7 @@ internal sealed class HighlightRecording : IDisposable
                     else
                     {
                         Plan.CapturedSources++;
-                        prefix = Path.Combine(Plan.WorkDirectory.Length > 0 ? Plan.WorkDirectory : Path.Combine(Plan.OutputDirectory, ".parts"), "source-" + Guid.NewGuid().ToString("N") + ".mp4");
+                        prefix = Path.Combine(Parts, "source-" + Guid.NewGuid().ToString("N") + ".mp4");
                         async Task<BackgroundRecordingStatus> CaptureRange()
                         {
                             var session = Path.Combine(Path.GetDirectoryName(checkpoint)!, "sessions", Guid.NewGuid().ToString("N"));
@@ -256,14 +257,16 @@ internal sealed class HighlightRecording : IDisposable
                     {
                         cancellation.Token.ThrowIfCancellationRequested(); var clip = pending[i]; clip.State = "trimming";
                         Publish("trimming", $"Saving {clip.Medal} · {clip.Recorder} · {clip.DurationSeconds:F2}s");
-                        string folder = Plan.Mode == "combined" ? Path.Combine(Plan.OutputDirectory, ".parts") : Plan.OutputDirectory;
+                        string folder = Plan.Mode == "combined" ? Parts : Plan.OutputDirectory;
                         string scratch = Plan.WorkDirectory.Length > 0 ? Plan.WorkDirectory : folder;
                         Directory.CreateDirectory(folder); Directory.CreateDirectory(scratch);
                         string name = $"{Plan.Clips.IndexOf(clip) + 1:000}-{BatchRecording.SafeName(clip.Recorder)}-{BatchRecording.SafeName(clip.Medal)}-{clip.Id[..8]}-{Guid.NewGuid().ToString("N")[..6]}";
-                        if (Plan.FilePrefix.Length > 0)
+                        if (Plan.FilePrefix.Length > 0 || Plan.WorkDirectory.Length > 0)
                         {
                             // One shared folder: a readable name, numbered only when it is already taken.
-                            string stem = BatchRecording.SafeName(Plan.FilePrefix + " " + clip.Medal); name = stem;
+                            // A reel's clips start with its name and their order, so they stay together.
+                            string reel = BatchRecording.SafeName(Plan.Name); if (reel.Length > 36) reel = reel[..36].Trim();
+                            string stem = BatchRecording.SafeName(Plan.FilePrefix.Length > 0 ? Plan.FilePrefix + " " + clip.Medal : $"{reel} {Plan.Clips.IndexOf(clip) + 1:000} {clip.Recorder} {clip.Medal}"); name = stem;
                             for (int copy = 2; File.Exists(Path.Combine(folder, name + "." + Plan.OutputFormat)); copy++) name = $"{stem} ({copy})";
                         }
                         string final = Path.Combine(folder, name + ".mp4"), temp = Path.Combine(scratch, name + ".partial.mp4"), captions = Path.Combine(scratch, name + ".captions.png");
@@ -308,7 +311,12 @@ internal sealed class HighlightRecording : IDisposable
                             clip.AudioDelivery = JsonSerializer.SerializeToElement(new { schema = "mcc-audio-delivery/v1", verificationRevision = AudioDeliveryRevision, verified = true, source = "same native capture", sourceStartSample, sampleCount, measurement = delivery }, BatchRecording.Json);
                             await BatchRecording.Execute(BatchRecording.FindTool("ffmpeg")!, new[] { "-v", "error", "-xerror", "-nostdin", "-i", temp, "-f", "null", "-" }, cancellation.Token);
                             if(Plan.OutputFormat!="mp4")
-                                final=await BatchRecording.DeliverContainer(temp,Plan.OutputFormat,folder,cancellation.Token);
+                            {
+                                // Converted in the scratch folder so the shared folder never shows a half-written clip.
+                                string converted=await BatchRecording.DeliverContainer(temp,Plan.OutputFormat,scratch,cancellation.Token);
+                                final=Path.Combine(folder,Path.GetFileName(converted));
+                                if(!string.Equals(converted,final,StringComparison.OrdinalIgnoreCase))File.Move(converted,final,false);
+                            }
                             else File.Move(temp, final, false);
                             clip.File = final; clip.Sha256 = BatchRecording.Hash(final); clip.State = "completed";
                             WriteManifest(clip); Publish("trimming", $"Saved {Path.GetFileName(final)}");
@@ -336,7 +344,7 @@ internal sealed class HighlightRecording : IDisposable
             if (Plan.Mode != "separate" && (Plan.CombinedInputsHash != combinedInputs || !await BatchRecording.ReusableCombined(Plan.CombinedFile, Plan.CombinedSha256, cancellation.Token)))
             {
                 Publish("joining", "Joining selected highlights with chapters…");
-                var joinPlan = new BatchPlan { Name = Plan.Name, OutputFormat = Plan.OutputFormat, OutputDirectory = Plan.OutputDirectory, Items = Plan.Clips.Select(c => new BatchItem { File = c.File, Name = c.Medal + " - " + c.Recorder, Frames = (c.EndTick - c.StartTick) * FramesPerTick, DurationSeconds = c.DurationSeconds }).ToList() };
+                var joinPlan = new BatchPlan { Name = Plan.Name, OutputFormat = Plan.OutputFormat, OutputDirectory = Plan.OutputDirectory, WorkDirectory = Plan.WorkDirectory, Items = Plan.Clips.Select(c => new BatchItem { File = c.File, Name = c.Medal + " - " + c.Recorder, Frames = (c.EndTick - c.StartTick) * FramesPerTick, DurationSeconds = c.DurationSeconds }).ToList() };
                 Plan.CombinedFile = await BatchRecording.Join(joinPlan, cancellation.Token); Plan.CombinedSha256 = BatchRecording.Hash(Plan.CombinedFile); Plan.CombinedInputsHash = combinedInputs;
             }
             Plan.Finished = true; Plan.Progress = 1; Publish("completed", $"Saved {Plan.Clips.Count} multikill clips" + (Plan.Mode == "separate" ? "." : " and the combined reel."));
@@ -350,6 +358,7 @@ internal sealed class HighlightRecording : IDisposable
         finally { active = null; jobLock?.Dispose(); }
     }
     private int FramesPerTick => Plan.FrameRate / 60;
+    private string Parts => Plan.WorkDirectory.Length > 0 ? Plan.WorkDirectory : Path.Combine(Plan.OutputDirectory, ".parts");
     private static string Seconds(int ticks) => (ticks / 60.0).ToString("R", CultureInfo.InvariantCulture);
     private static bool HasVerifiedAudioDelivery(HighlightClip clip) =>
         clip.AudioDelivery is JsonElement proof && proof.ValueKind == JsonValueKind.Object &&

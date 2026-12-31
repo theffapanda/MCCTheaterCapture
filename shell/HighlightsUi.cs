@@ -96,8 +96,9 @@ internal sealed partial class ViewerWindow
                     selected.Caption.Validate();
                 }
                 plan.MccRoot = FilmTitle.InstallationRoot(preferences.Maps); plan.SettingsIni = Program.SettingsIniPath(args);
-                plan.OutputDirectory = Path.Combine(preferences.BatchOutputRoot, BatchRecording.SafeName(plan.Name) + "-" + plan.Id[..8]);
-                if (request.TryGetProperty("preview", out var preview) && preview.GetBoolean()) plan.OutputDirectory = Path.Combine(dataRoot, "HighlightPreviews", plan.Id);
+                // Every clip export shares the Clips folder; scratch files and the parts of a combined reel stay with the job.
+                plan.OutputDirectory = ClipsRoot; plan.WorkDirectory = Path.Combine(dataRoot, "highlights", plan.Id, "work");
+                if (request.TryGetProperty("preview", out var preview) && preview.GetBoolean()) { plan.OutputDirectory = Path.Combine(dataRoot, "HighlightPreviews", plan.Id); plan.WorkDirectory = ""; }
                 if (request.GetProperty("type").GetString() == "highlights-save")
                 {
                     var save = new SaveFileDialog { Title = "Save a headless highlight job", Filter = "Highlight job (*.json)|*.json", FileName = BatchRecording.SafeName(plan.Name) + "-highlights.json", AddExtension = true, DefaultExt = ".json" };

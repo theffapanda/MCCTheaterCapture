@@ -240,8 +240,9 @@
     $('highlights-panel').hidden = !highlightMode();
     $('sequence-duration').textContent = duration(seconds);
     $('sequence-size').textContent = `${plural(n, 'film')} · ${draft.sampleSeconds == null ? 'Full original films' : `First ${draft.sampleSeconds}s of each film`}`;
-    const cleanName = (draft.name || 'Theater reel').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/\.+$/, '').slice(0, 72) || 'Theater reel';
-    const output = draft.signature ? draft.outputDirectory : `${batch.outputRoot || 'Downloads\\Theater Exports'}\\${cleanName}-${draft.id.slice(0, 8)}`;
+    // One recordings folder: full films go straight into it, every clip into its Clips folder.
+    const recordings = batch.outputRoot || 'Downloads\\Theater Exports';
+    const output = highlightMode() ? `${recordings}\\Clips` : draft.signature ? draft.outputDirectory : recordings;
     $('output-path').textContent = output; $('output-path').title = output;
     $('delivery-count').textContent = !n ? 'Choose your films' : draft.mode === 'separate' ? plural(n, 'individual ' + fileType) : draft.mode === 'combined' ? `1 ${fileType} · ${plural(n, 'chapter')}` : `${n + 1} ${fileType}s · ${n} individual + 1 reel`;
     $('delivery-description').textContent = `${draft.outputResolution || 1440}p${draft.frameRate || 60} · ${draft.outputQuality || 'high'} quality · FOV ${draft.fov}° · Game audio`;
@@ -676,7 +677,7 @@
     $('monitor-status-text').textContent = state.message || (on ? 'Starting…' : 'Monitoring is off.');
     $('monitor-export-status').textContent = state.exportMessage || '';
     $('monitor-cancel').hidden = !state.running;
-    $('monitor-output').textContent = state.outputDirectory || 'Your export folder';$('monitor-output').title = state.outputDirectory || '';
+    $('monitor-output').textContent = state.outputDirectory || 'The Clips folder in your recordings folder';$('monitor-output').title = state.outputDirectory || '';
     maybeReloadClipFiles(state);
     const clearable=(state.films||[]).filter(f=>f.state!=='exporting').length;
     if(!clearable)disarmClear();
